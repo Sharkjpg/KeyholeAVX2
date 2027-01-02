@@ -607,8 +607,8 @@ fn kernels(words: &Words) -> io::Result<()> {
         Some(path) => Some(super::head::Head::of(&crate::sources::read_model(Path::new(path))?, &shape).map_err(wrong)?),
     };
     let tables = Tables::of(shape.packings().chain(head.iter().flat_map(|h| h.packings())));
-    let sizes = Sizes { ctx: 131_072, held: 131_072, aside: 0, ring: 4 * shape.window, rows: super::READ, ends: 16, long: if shape.on_units() { super::LONG } else { 0 }, own: false };
-    let lengths = words.list("--lengths", "1,8,16,32")?;
+    let sizes = Sizes { ctx: 131_072, held: 131_072, aside: 0, ring: 4 * shape.window, rows: super::READ_BYTES, ends: 16, long: if shape.on_units() { super::LONG } else { 0 }, own: false };
+    let lengths = words.list("--lengths", "1,8,16,32,128")?;
     let mut all = vec![Inputs::Whole, Inputs::Bytes];
     all.extend(shape.on_units().then_some(Inputs::Own));
     let all: Vec<Kernels> = all
@@ -616,6 +616,7 @@ fn kernels(words: &Words) -> io::Result<()> {
         .map(|inputs| {
             let own = inputs == Inputs::Own;
             head.iter_mut().for_each(|h| h.own = own);
+            let lengths: Vec<usize> = lengths.iter().copied().filter(|&n| inputs == Inputs::Bytes || n <= super::READ).collect(); // only those go further
             Kernels::of(&shape, &Sizes { own, ..sizes }, &tables, head.as_ref(), &lengths, inputs)
         })
         .collect();

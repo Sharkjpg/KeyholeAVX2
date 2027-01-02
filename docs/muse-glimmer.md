@@ -212,7 +212,7 @@ keeps long chats on the drive (`KEYHOLE_SAVED`, the app's **Keep long chats read
 
 - **On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M** weights and inputs become 16-bit floats, which the cards' matrix units multiply (`slabs/units.rs`), and the attention goes over the units too (`glimmer_kernels/attention/units.rs`). A prompt goes in runs of 320 positions on an RX 7900 GRE, where they have 32 without it,
   so that a weight is made ready once for many of them. 16,384 tokens were read at 1,088 tokens a second for 379.
-- **On every other card** the products' inputs are rounded to one byte in place of two, in runs of 32 (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. That needs no matrix units. The RX 7900 GRE read the same tokens at 548 so (`KEYHOLE_READ16_UNITS=0`).
+- **On every other card** the products' inputs are rounded to one byte in place of two (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. That needs no matrix units. The RX 7900 GRE read the same tokens at 548 so (`KEYHOLE_READ16_UNITS=0`), in runs of 32. Runs of 128 came later, which leave the same bits and use the weights that one group of threads asked for in the others too: an RX 6800 XT held at about 1,190 MHz went from 297 to 364 tokens a second by them and a smaller change of the kernel ([the measurements](../results/glimmer.md#in-one-byte)).
 
 **Replies**, and prompts of up to 32 tokens at a time, go over the matrix units as well, where there is a draft model. `KEYHOLE_WRITE16=0` leaves them exact, and `KEYHOLE_WRITE16=1` alone has them so without the prompts.
 

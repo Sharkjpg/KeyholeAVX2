@@ -374,6 +374,7 @@ impl Head {
             lines: None,
             gated: false,
             pieces: 1,
+            of_rows: 0,
         }
     }
 

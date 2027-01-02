@@ -39,6 +39,7 @@
 //! 2 and 1. Every shape here gives those bits.
 
 use crate::isa::Teller;
+use crate::tiles::races;
 use keyhole_engine::gpu::Gpu;
 use keyhole_engine::kquant_kernels as kk;
 use keyhole_engine::kquant_wide as kw;
@@ -496,26 +497,6 @@ fn differing(got: &[u32], want: &[u32]) -> String {
 /// of the second with denormals flushed.
 fn against(got: &[Vec<u32>; 2], want: &[Vec<u32>; 3]) -> String {
     format!("U's definition: {}; with denormals among the inputs: {}; those flushed to 0: {}", differing(&got[0], &want[0]), differing(&got[1], &want[1]), differing(&got[1], &want[2]))
-}
-
-/// Seconds of each of `n` works, every one timed forward and then back each round (A B B A) after `warm`.
-pub(super) fn races(gpu: &Gpu, rounds: usize, n: usize, warm: impl Fn(&mut wgpu::CommandEncoder, usize), work: impl Fn(&mut wgpu::CommandEncoder, usize)) -> Vec<Vec<f64>> {
-    let stamps = Stamps::new(gpu, 2);
-    let mut all = vec![vec![]; n];
-    for _ in 0..rounds {
-        for c in (0..n).chain((0..n).rev()) {
-            let mut enc = gpu.device.create_command_encoder(&Default::default());
-            warm(&mut enc, c);
-            gpu.stamp(&mut enc, stamps.pool, 0, Some(2));
-            work(&mut enc, c);
-            gpu.stamp(&mut enc, stamps.pool, 1, None);
-            gpu.queue.submit([enc.finish()]);
-            gpu.wait();
-            let at = gpu.stamped(stamps.pool, 2);
-            all[c].push((at[1] - at[0]) as f64 / 1e9);
-        }
-    }
-    all
 }
 
 fn best(v: &[f64]) -> f64 {

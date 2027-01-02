@@ -180,7 +180,7 @@ fn rates(gpu: &Gpu, rounds: usize) {
             let entries: Vec<_> = all.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
             let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });
             let groups = 160 * 16u32;
-            let times = crate::nemo::races(gpu, rounds, 1, |_, _| {}, |enc, _| bench::pass(enc, &[(&pipe, &bind, (groups, 1, 1))]));
+            let times = crate::tiles::races(gpu, rounds, 1, |_, _| {}, |enc, _| bench::pass(enc, &[(&pipe, &bind, (groups, 1, 1))]));
             let us = median(&times[0]);
             println!("  {op:<5} {chains:>2} chains {:>8.1} us {:>6.2} T operations a second", us * 1e6, groups as f64 * 64.0 * 128.0 * turns as f64 / us / 1e12);
         }
@@ -228,7 +228,7 @@ pub fn dots(args: &[String]) {
             .collect();
         let turns = if same { 8 } else { copies / 2 };
         let run = |enc: &mut wgpu::CommandEncoder, first: usize| bench::pass(enc, &(0..turns).map(|i| (&pipe, &binds[(first + i) % copies], (312usize.div_ceil(deep * std::env::var("DOTS_TEAM").ok().and_then(|v| v.parse().ok()).unwrap_or(4)) as u32, 1, 4))).collect::<Vec<_>>());
-        let times = crate::nemo::races(&gpu, rounds, 1, |enc, _| run(enc, copies / 2), |enc, _| run(enc, 0));
+        let times = crate::tiles::races(&gpu, rounds, 1, |enc, _| run(enc, copies / 2), |enc, _| run(enc, 0));
         let us = median(&times[0]) / turns as f64;
         let told = teller.as_ref().and_then(|t| t.told(&text, &[]).ok()).and_then(|(_, _, said)| said.iter().find(|s| s.0 == "numUsedVgprs").map(|s| s.1.clone()));
         println!("  {count:>4} positions, {deep} deep{} {:>9.1} us {:>6.2} T products a second   {} registers", if pieces { " in pieces" } else { "          " }, us * 1e6, (19_968usize * 512 * halves * count) as f64 / us / 1e12, told.unwrap_or_default());

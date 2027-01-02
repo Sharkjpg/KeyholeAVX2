@@ -5,6 +5,7 @@
 //! `counts` are runs of `slabs::few` with a kernel of just so many positions. With `same` the matrix lies in the
 //! card's cache where it fits: what the computing takes by itself. With `apart` each product of a turn writes to a place of its own, so that no
 //! barrier stands between them: what a product takes while others are at work. `text=FILE` writes the first kernel's text, for `kbench isa`.
+//! `try=FILE@XxYxZ,..`: a kernel's text from a file with `few`'s bindings, in so many workgroups, for the first of `counts`, beside the others.
 //! With `own=1x4x2x3,..` those of `slabs::own`, a row a thread. With `units` the products of `slabs::units`, in 16-bit floats on the card's matrix units, in these cuts; `text=` writes the SPIR-V of the first.
 
 use crate::isa::Teller;
@@ -12,14 +13,15 @@ use keyhole_engine::gpu::Gpu;
 use keyhole_engine::nemo_kernels::Pos;
 use keyhole_engine::nemo_kernels::products::Weights;
 use keyhole_engine::precise;
-use keyhole_engine::search::bench::{self, Rng, median};
+use keyhole_engine::search::bench::{self, Rng, Stamps, median};
 use keyhole_engine::slabs;
 use wgpu::{BindGroup, BufferUsages};
 
-/// Whose product: `few`'s, on the units, or on them with a row a thread.
+/// Whose product: `few`'s, on the units, or on them with a row a thread; or the text of a file, by its number.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
     Few,
+    Tried(usize),
     Units(slabs::units::Cutting),
     Own(slabs::own::Cutting),
 }
@@ -49,6 +51,11 @@ pub fn tiles(args: &[String]) {
         let (rows, cols) = size.split_once('x').map(|(r, c)| (r.parse().unwrap(), c.parse().unwrap())).expect("ROWSxCOLS");
         return crate::mma::isa_of(&slabs::units::product(weights, rows, cols, *cut, false), 5, &format!("{packing} {size} by {cut}"));
     }
+    let tried: Vec<(String, [u32; 3])> = list("try=", "").iter().map(|t| {
+        let (file, groups) = t.split_once('@').expect("FILE@XxYxZ");
+        let groups: Vec<u32> = groups.split('x').map(|n| n.parse().expect("a number")).collect();
+        (file.to_string(), groups.try_into().expect("XxYxZ"))
+    }).collect();
     let gpu = if file.is_none() { Some(Gpu::new().expect("a GPU")) } else { None };
     let teller = Teller::new();
     for packing in list("packings=", "IQ3_XXS,IQ3_S") {
@@ -88,16 +95,21 @@ pub fn tiles(args: &[String]) {
             let table = gpu.weights(&if table.is_empty() { vec![0u8; 16] } else { table.iter().flat_map(|w| w.to_le_bytes()).collect() });
             println!("{packing} {rows} x {cols}: {bytes} bytes ({:.3} of the file's), at 540 GB/s {:.1} us", bytes as f64 / (rows * row) as f64, bytes as f64 / 540e3);
             let ways: Vec<Way> = if cuts.is_empty() && owns.is_empty() { vec![Way::Few] } else { cuts.iter().copied().map(Way::Units).chain(owns.iter().copied().map(Way::Own)).collect() };
-            for (&count, way) in counts.iter().flat_map(|count| ways.iter().map(move |way| (count, *way))) {
+            let trials: Vec<(&usize, Way)> = (0..tried.len()).map(|i| (&counts[0], Way::Tried(i))).collect();
+            for (&count, way) in counts.iter().flat_map(|count| ways.iter().map(move |way| (count, *way))).chain(trials) {
                 let deep = deep.unwrap_or(slabs::deep(weights, rows, cols, count));
                 let (kernel, groups) = match way {
                     Way::Units(cut) => (slabs::units::kernel(weights, rows, cols, cut, false), cut.groups(rows, count)),
                     Way::Own(cut) => (slabs::own::kernel(weights, rows, cols, cut), cut.groups(rows, count)),
+                    Way::Tried(i) => {
+                        let like = slabs::few_by(weights, rows, cols, 1, 1, rounded);
+                        (keyhole_engine::nemo_kernels::Kernel { text: std::fs::read_to_string(&tried[i].0).expect("a kernel's text"), ..like }, tried[i].1)
+                    }
                     Way::Few => (slabs::few_by(weights, rows, cols, count, deep, rounded), slabs::few_groups_by(rows, cols, count, count, deep)),
                 };
                 let pipe = precise::kernel(gpu, &kernel.text, &kernel.constants, &kernel.access);
-                let x = bench::input(gpu, &bench::numbers(if way != Way::Few { cols * count.next_multiple_of(64) / 2 } else if slabs::whole_inputs(weights) { slabs::fixed_bytes(cols, count) / 4 } else { cols * count }, 1.0, 7));
-                let y_bytes = (4 * rows * count * match way { Way::Units(_) => 1, Way::Own(cut) => cut.stretches as usize, Way::Few => slabs::Sums::of(rows, cols).count() }) as u64;
+                let x = bench::input(gpu, &bench::numbers(if !matches!(way, Way::Few | Way::Tried(_)) { cols * count.next_multiple_of(64) / 2 } else if slabs::whole_inputs(weights) { slabs::fixed_bytes(cols, count) / 4 } else { cols * count }, 1.0, 7));
+                let y_bytes = (4 * rows * count * match way { Way::Units(_) => 1, Way::Own(cut) => cut.stretches as usize, Way::Few | Way::Tried(_) => slabs::Sums::of(rows, cols).count() }) as u64;
                 let ys: Vec<wgpu::Buffer> = (0..if apart { copies } else { 1 }).map(|_| gpu.storage(y_bytes)).collect();
                 let pos = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
                 gpu.queue.write_buffer(&pos, 0, &Pos { count: count as u32, ..Default::default() }.bytes());
@@ -109,12 +121,32 @@ pub fn tiles(args: &[String]) {
                 }).collect();
                 let turns = if same { 8 } else { copies / 2 };
                 let run = |enc: &mut wgpu::CommandEncoder, first: usize| bench::pass(enc, &(0..turns).map(|i| (&pipe, &binds[(first + i) % copies], groups.into())).collect::<Vec<_>>());
-                let times = crate::nemo::races(gpu, rounds, 1, |enc, _| run(enc, copies / 2), |enc, _| run(enc, 0));
+                let times = races(gpu, rounds, 1, |enc, _| run(enc, copies / 2), |enc, _| run(enc, 0));
                 let us = median(&times[0]) / turns as f64;
                 let told = teller.as_ref().and_then(|t| t.told(&kernel.text, &kernel.constants).ok()).and_then(|(_, _, said)| said.iter().find(|s| s.0 == "numUsedVgprs").map(|s| s.1.clone()));
-                let how = match way { Way::Few => format!("{deep} deep"), Way::Units(cut) => format!("units {cut}"), Way::Own(cut) => format!("own {cut}") };
+                let how = match way { Way::Few => format!("{deep} deep"), Way::Tried(i) => tried[i].0.clone(), Way::Units(cut) => format!("units {cut}"), Way::Own(cut) => format!("own {cut}") };
                 println!("  {count:>5} positions, {how} {:>9.1} us {:>6.2} T weights a second   {} registers", us * 1e6, (rows * cols * count) as f64 / us / 1e12, told.unwrap_or_default());
             }
         }
     }
+}
+
+/// Seconds of each of `n` works, every one timed forward and then back each round (A B B A) after `warm`.
+pub(super) fn races(gpu: &Gpu, rounds: usize, n: usize, warm: impl Fn(&mut wgpu::CommandEncoder, usize), work: impl Fn(&mut wgpu::CommandEncoder, usize)) -> Vec<Vec<f64>> {
+    let stamps = Stamps::new(gpu, 2);
+    let mut all = vec![vec![]; n];
+    for _ in 0..rounds {
+        for c in (0..n).chain((0..n).rev()) {
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            warm(&mut enc, c);
+            gpu.stamp(&mut enc, stamps.pool, 0, Some(2));
+            work(&mut enc, c);
+            gpu.stamp(&mut enc, stamps.pool, 1, None);
+            gpu.queue.submit([enc.finish()]);
+            gpu.wait();
+            let at = gpu.stamped(stamps.pool, 2);
+            all[c].push((at[1] - at[0]) as f64 / 1e9);
+        }
+    }
+    all
 }

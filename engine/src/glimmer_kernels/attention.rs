@@ -54,7 +54,7 @@ pub const ROWS: usize = 32;
 pub enum Own {
     /// The rows of its line, which `lines` names: of a run of no more than `ROWS` rows.
     Line,
-    /// Those before it: of a prompt's run, however long it is (`units` alone).
+    /// Those before it: of a prompt's run, however long it is.
     Before,
     /// All, those behind it too, as the draft model's do.
     All,
@@ -486,7 +486,6 @@ fn exp4_(x: vec4<f32>) -> vec4<f32> { return vec4<f32>(exp_(x.x), exp_(x.y), exp
 pub fn attend(sight: &Sight) -> Kernel {
     use Access::*;
     sight.sound();
-    assert!(sight.own != Own::Before, "{sight:?}: the rows of a short run stand in lines");
     let Sight { heads, kv, window, own: seen_, room, .. } = *sight;
     let (lined, ahead) = (seen_ == Own::Line, seen_ == Own::All);
     let (per, fours, blocks) = (sight.per(), sight.per() / 4, sight.blocks());
@@ -556,8 +555,10 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     }
     let sees = match window {
         Some(w) if ahead => format!("p < pp.pos + pp.count && p + {w}u > pp.pos + row"),
-        Some(w) => format!("on_it && p + {w}u >= pp.pos + countOneBits(line)"),
-        None => "on_it".into(),
+        Some(w) if lined => format!("on_it && p + {w}u >= pp.pos + countOneBits(line)"),
+        Some(w) => format!("p <= pp.pos + row && p + {w}u > pp.pos + row"),
+        None if lined => "on_it".into(),
+        None => "p <= pp.pos + row".into(),
     };
     b += &format!("    let sees = {sees};\n");
     b += &each(&|m| format!("    e[{}u + lane] = select(vec4<f32>(), exp4_(add4_(z{m}, vec4<f32>({SHIFT:.1}))), sees);\n", m * BLOCK));
@@ -614,7 +615,11 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                         let (mut sums, mut tiles) = ([0f32; HEAD], [0f32; BLOCK / TILE]);
                         for i in 0..BLOCK {
                             let p = begin + block * BLOCK + i;
-                            let on_it = if lined { p < pos || p < pos + ROWS && line >> (p - pos) & 1 == 1 } else { p <= last };
+                            let on_it = match seen_ {
+                                Own::Line => p < pos || p < pos + ROWS && line >> (p - pos) & 1 == 1,
+                                Own::Before => p <= own,
+                                Own::All => p <= last,
+                            };
                             let sees = on_it && window.is_none_or(|w| p + w > own);
                             let e = if sees {
                                 let keys = (0..HEAD / 2).flat_map(|i| pair(b.u32s(3)[key_word(&sight, h / per, p % room, i)]));
@@ -1047,6 +1052,9 @@ mod tests {
             }
             let by_rows: Vec<Piece> = (0..3).map(|i| Piece { first: 0, row: 2 * i, rows: 2 }).collect();
             assert_eq!(bits(&attention(&sight(wide), pos, rows, &by_rows, false)), bits(&one), "rows by twos");
+            // As a prompt's longer run has them, which no list names.
+            let before = Sight { own: Own::Before, ..sight(wide) };
+            assert_eq!(bits(&attention(&before, pos, rows, &by_rows, true)), bits(&one), "rows by twos, each behind all before it");
             if window.is_none() {
                 let pieces: Vec<Piece> = (0..4).map(|i| all_rows(512 * i, rows)).collect(); // the last one has positions of no row
                 assert_eq!(bits(&attention(&sight(512), pos, rows, &pieces, true)), bits(&one), "positions by 512");
