@@ -2615,7 +2615,10 @@ of the 8-bit and the IQ4_NL-experts files with `--batch 46`; `cargo test`: 346 a
 
 It was faster in every read of both pairs, with fewer experts in VRAM, and so both are the default on
 RDNA4's cards since (`floats::wanted`; PCI devices 0x7550, 0x7551 and 0x7590). Not checked: the gates on that card,
-an RX 9070 XT on Linux, and RDNA4's other cards (RX 9070, 9070 GRE, 9060 XT and 9060, Radeon AI PRO R9700 and R9600D).
+an RX 9070 XT on Linux, and RDNA4's other cards (RX 9070, 9070 GRE, 9060 XT and 9060, Radeon AI PRO R9600D).
+
+On a Radeon AI PRO R9700 the default is the faster one too (0.1.36, Windows 11, the card held to 210 W of its 300, every expert in its 32 GB; [issue #134](https://github.com/iTroy0/Keyhole/issues/134)). Four exact runs of the app's measurement with it and four with `KEYHOLE_MMA_FLOATS=0`, in the order with, without, without, with, then the other way round:
+16,384 tokens were read at 2,360.8 tok/s for 2,243.4 on average (+5.2%) and the code prompt at 2,419.1 for 2,308.9 (+4.8%), every run with it faster than every one without. Pieces of 300 tell nothing, for one run of them waited for the drive.
 
 #### Not done, not checked
 

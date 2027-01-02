@@ -11,14 +11,14 @@ import { page, redraw } from "./page.js";
 export const screen = el("section", { class: "screen", hidden: true, tabIndex: -1 });
 let shown = null; // null until the app's state first comes
 
-/** Shows a screen ("" is the chat). */
+/** Shows a screen ("" is the chat, and all there is once the host is gone). */
 export function go(name) {
-    shown = name;
+    shown = page.gone ? "" : name;
     drawScreens();
     redraw.rail?.();
     redraw.side?.();
     redraw.top?.(); // the right fold waits where the screen has no engine's panel, which the side bar has just said
-    if (name) screen.focus({ preventScroll: true });
+    if (shown) screen.focus({ preventScroll: true });
     else redraw.focus?.();
 }
 

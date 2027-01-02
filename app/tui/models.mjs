@@ -1,10 +1,10 @@
 // The Models screen: the files that are here and those this PC would do best with, what the chosen one does on this PC with its effort and its context to be picked beside it, and the chats to go on with.
 import NUMBERS from "../numbers.json" with { type: "json" };
-import { dense, effortOf, efforts, release, reply, shortOf } from "../web/figures.js";
+import { asStarted, dense, effortOf, efforts, release, reply, shortOf } from "../web/figures.js";
 import { bar, choices, frame, pill } from "./paint.mjs";
 import { LOGO, logo } from "./logo.mjs";
 import { ORANGE, RAMPS } from "./theme.mjs";
-import { clean, cut, number, size } from "./text.mjs";
+import { clean, number, size } from "./text.mjs";
 
 const GIB = 2 ** 30, AUTO = 0, SHOWN = [32768, 65536, 131072, 262144, 524288, 1048576];
 const gb = b => `${(b / 1e9).toFixed(1)}`, k = n => (n === AUTO ? "auto" : n >= 1048576 ? `${n / 1048576}M` : `${n / 1024}k`);
@@ -30,11 +30,17 @@ export const rowsOf = all => all.flatMap(([, list]) => list);
 export const modelOf = row => row.file.like ?? row.word; // a file of one's own goes by a start of its family
 export const effortsOf = row => efforts(modelOf(row));
 export const thinks = (row, draft) => effortOf(modelOf(row), draft.effort, draft.effortFor);
-const fitAt = (app, row, n) => (n ? app.fitsAt?.[n]?.[row.file?.id] : app.fits?.byFile?.[row.file?.id]) ?? {};
+const fitAt = (app, row, n) => asStarted((n ? app.fitsAt?.[n]?.[row.file?.id] : app.fits?.byFile?.[row.file?.id]) ?? {}, !!app.starts?.[row.word]?.drafts); // Muse Glimmer's with its draft model only where that is there
 /** The contexts to pick from, "auto" first, and of them those that this PC cannot hold. */
 export function contextsOf(app, row, draft) {
     const list = app.contextsOf?.[row.word] ?? app.contexts ?? [], all = [AUTO, ...list.filter(n => SHOWN.includes(n) || n === draft.context)];
     return { all, off: all.filter(n => n && (fitAt(app, row, n).short > 0 || (dense(modelOf(row)) && fitAt(app, row, n).more > 0))) };
+}
+/** The context that a start of the row takes where `chosen` is chosen, as the window has it (web/screens/engine.js): that one, or where the row's model takes none so long, or lies whole in
+ *  VRAM and this PC has not the room for it, the longest below it. */
+export function contextOf(app, row, chosen) {
+    const all = app.contextsOf?.[row.word] ?? app.contexts ?? [], held = dense(modelOf(row)) ? all.filter(n => !(fitAt(app, row, n).short > 0 || fitAt(app, row, n).more > 0)) : all, open = held.length ? held : all.slice(0, 1);
+    return !chosen || !open.length || open.includes(chosen) ? chosen : Math.max(open[0], ...open.filter(n => n < chosen));
 }
 /** The next choice of a list behind the one that is, round and round, past those that are `off`. */
 export const next = (all, on, off = [], by = 1) => { const open = all.filter(x => !off.includes(x)), i = open.indexOf(on); return open[(i + by + open.length) % open.length]; };
@@ -69,7 +75,7 @@ function list(c, { state, chosen, everything, search, adding = null }, shown, x,
                 const v = state.app?.bench?.last?.[row.word]?.got?.writing;
                 if (!narrow) c.right(x + ends[1], y, [[v ? number(v) : "–", v ? (on ? "bold" : "soft") : "faint"]]);
                 if (j && COMING.includes(j.state)) { bar(c, x + w - 12, y, 5, [[share(item), RAMPS.text]]); c.right(x + w - 2, y, [[`${Math.floor(100 * share(item))}%`, "violet bold"]]); }
-                else c.right(x + w - 2, y, [runsNow(state.app, row) ? ["running", "teal"] : j?.state === "error" ? ["failed", "bad"] : row.fit?.short > 0 || row.fit?.more > 0 ? ["too big", "warn"] : row.best ? ["best here", "good"] : own && !item.here ? ["not there", "warn"] : item?.here ? ["ready", "dim"] : [item?.got > 0 ? "paused" : "get", "dim"]]);
+                else c.right(x + w - 2, y, [runsNow(state.app, row) ? ["running", "teal"] : j?.state === "error" ? ["failed", "bad"] : row.fit?.short > 0 || row.fit?.more > 0 ? ["too big", "warn"] : row.best ? ["best here", "good"] : own && !item.here ? ["not there", "warn"] : item?.here ? ["ready", "dim"] : [row.file.made ? "not made" : item?.got > 0 ? "paused" : "get", "dim"]]);
             });
         }
     }
@@ -97,7 +103,7 @@ function detail(c, { state, chosen: row, draft }, x, y, w, h) {
     const card = app?.pc?.gpu?.bytes, ram = app?.pc?.ram, slot = row.file?.fit?.mean ?? row.file?.fit?.slot, text = fit.whole ? fit.keys : fit.lacks != null && slot ? Math.max(0, fit.loaded - (row.file.fit.experts - fit.lacks)) * slot : 0, held = fit.whole ?? (fit.vram ? fit.vram * GIB - text : 0), aside = fit.whole ? (fit.moved ?? 0) + (fit.old ?? 0) : (fit.ram ?? 0) * 1e9;
     const of = (name, parts, used, total) => y => { c.put(x + 2, y, name, "dim"); bar(c, x + 7, y, w - 20, parts); c.right(x + w - 2, y, [[used.toFixed(1), "bold"], [`/${Math.round(total)} GB`, "dim"]]); };
     if (card && held) blocks.push([3, [of("VRAM", [[held / card, RAMPS.vram], [text / card, RAMPS.text]], (held + text) / GIB, card / GIB), ...(ram && aside ? [of("RAM", [[aside / ram, RAMPS.ram]], aside / GIB, ram / GIB)] : [])]]);
-    const act = coming ? [["p", "orange"], [" pauses it   ", "dim"], [`${Math.floor(100 * share(item))}%`, "violet bold"], [j.rate ? `  ${number(j.rate / 1e6)} MB/s` : "", "dim"]] : j?.state === "error" ? [[clean(j.error), "bad"]]
+    const act = coming ? [["p", "orange"], [" pauses it   ", "dim"], [`${Math.floor(100 * share(item))}%`, "violet bold"], [j.rate ? `  ${number(j.rate / 1e6)} MB/s` : "", "dim"]] : j?.state === "error" ? [[clean(j.error), "bad"]] : row.file.made && !here ? [["keyhole-cli pull makes it, or the window", "dim"]] // no download: the engine makes it from another file
         : [...pill(!here ? (item?.got > 0 ? "Go on" : "Download") : runsNow(app, row) ? (draft.context !== app.settings.context ? "Start again" : "To the chat") : "Start", true), ["  enter", "orange"], ...(here ? [] : [[`   ${gb(item?.size ?? 0)} GB`, "dim"]])];
     blocks.push([6, [y => { c.line(x + 1, y, act, w - 3); if (here && !tight && size(act) + 20 < w) c.right(x + w - 2, y, [["s", "orange bold"], [" settings", "dim"]]); }]]);
     const high = list => list.reduce((n, [, l]) => n + l.length, 0);
@@ -122,4 +128,4 @@ export function models(c, v) {
     if (apart) list(c, v, v.all.filter(([t]) => t === "chats"), 0, y + B, W, chatsHigh, true);
 }
 /** The keys of the chosen row. */
-export const keysOf = (row, search) => [["↑↓", "choose"], ["enter", row?.kind === "chat" ? "open" : row?.item?.here || row?.file?.own ? "start" : "download"], ...(search != null ? [["esc", "all of them"]] : [...(row && row.kind !== "chat" ? [["e", "effort"], ["c", "context"], ...(row.file.own ? [["del", "off the list"]] : row.item?.here ? [["del", "delete"]] : row.item?.job ? [["p", "pause"]] : [])] : []), ["tab", "next screen"], ["q", "quit"]])];
+export const keysOf = (row, search) => [["↑↓", "choose"], ...(row?.file?.made && !row.item?.here ? [] : [["enter", row?.kind === "chat" ? "open" : row?.item?.here || row?.file?.own ? "start" : "download"]]), ...(search != null ? [["esc", "all of them"]] : [...(row && row.kind !== "chat" ? [["e", "effort"], ["c", "context"], ...(row.file.own ? [["del", "off the list"]] : row.item?.here ? [["del", "delete"]] : row.item?.job ? [["p", "pause"]] : [])] : []), ["tab", "next screen"], ["q", "quit"]])];

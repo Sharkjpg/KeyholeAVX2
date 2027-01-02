@@ -133,7 +133,7 @@ function rowsOf(text, sep) {
 /** CSV or TSV as a table: its first row the head, at most ROWS rows drawn. A field that is a number stands to the right. */
 function tableView(tab, parts, f, drawn, scroll) {
     const first = f.text.split("\n", 1)[0], sep = endingOf(tab.path) === "tsv" ? "\t" : (first.match(/;/g)?.length ?? 0) > (first.match(/,/g)?.length ?? 0) ? ";" : ",";
-    const rows = rowsOf(f.text, sep), [head = [], ...body] = rows, width = Math.max(0, ...rows.map(r => r.length));
+    const rows = rowsOf(f.text, sep), [head = [], ...body] = rows, width = rows.reduce((most, r) => Math.max(most, r.length), 0);
     const cell = (tag, text, more = {}) => el(tag, { class: /^-?[\d.,]+%?$/.test(text.trim()) && text.trim() ? "num-cell" : null, ...more }, text);
     const table = el("table", { class: "csv-table" },
         el("thead", {}, el("tr", {}, Array.from({ length: width }, (x, i) => cell("th", head[i] ?? "", { scope: "col" })))),
@@ -151,9 +151,10 @@ function tableView(tab, parts, f, drawn, scroll) {
  *  that what one project's page left at localhost:5173 (a service worker, above all) is not there for the next project
  *  served at that port. */
 function frameOf(tab, title) {
-    if (!tab.server) return el("iframe", { class: "preview-frame", title, sandbox: "allow-scripts", referrerPolicy: "no-referrer", src: urlOf(tab) });
-    const frame = el("iframe", { class: "preview-frame", title, credentialless: true, sandbox: "allow-scripts allow-same-origin allow-forms", referrerPolicy: "no-referrer", src: tab.server.url });
-    frame.addEventListener("load", () => { if (tab.pv?.frame === frame) { tab.log.loaded = Date.now(); serverTold(tab); } });
+    const frame = tab.server ? el("iframe", { class: "preview-frame", title, credentialless: true, sandbox: "allow-scripts allow-same-origin allow-forms", referrerPolicy: "no-referrer", src: tab.server.url })
+        : el("iframe", { class: "preview-frame", title, sandbox: "allow-scripts", referrerPolicy: "no-referrer", src: urlOf(tab) });
+    // A page of the folder says by itself that it has loaded; one that is not there any more has no probe that would.
+    frame.addEventListener("load", () => { if (tab.pv?.frame === frame) { tab.log.loaded ||= Date.now(); if (tab.server) serverTold(tab); else toldSoon(); } });
     return frame;
 }
 
@@ -224,12 +225,24 @@ function told(tab, parts) {
     v.says.textContent = `${tab.after ? "Reloaded" : "Loaded"} at ${clock(log.at)}${after}`;
     v.count.setAttribute("aria-expanded", String(!v.list.hidden));
     fill(v.count, "Console ", el("span", { class: "num " + (log.errors ? "bad" : log.warnings ? "warm" : "good") }, counted));
-    fill(v.list, log.lines.length ? log.lines.map(([kind, text]) => el("li", { class: "console-line " + kind }, el("span", { class: "console-kind" }, kind === "error" ? "error" : "warning"), el("span", { class: "console-text" }, text)))
-        : el("li", { class: "console-none" }, "Nothing was written to the console."));
+    if (v.listed !== log.lines || v.lines !== log.lines.length) { // not for a count alone: past its first lines a page may go on for hours
+        [v.listed, v.lines] = [log.lines, log.lines.length];
+        fill(v.list, log.lines.length ? log.lines.map(([kind, text]) => el("li", { class: "console-line " + kind }, el("span", { class: "console-kind" }, kind === "error" ? "error" : "warning"), el("span", { class: "console-text" }, text)))
+            : el("li", { class: "console-none" }, "Nothing was written to the console."));
+    }
     // A build tool's source that could not load, or a file named from the site's root: the bar of servers opens by itself,
     // once for the tab (closed, it stays so).
     const source = log.lines.map(([kind, text]) => (kind === "error" ? SOURCE.exec(text)?.[1] : null)).find(Boolean);
     if ((source || log.rooted) && !tab.hinted) { [tab.hinted, tab.rooted] = [source ?? log.rooted, !source]; serversBar(tab, true, { auto: true }); }
+}
+
+/** The same at the next frame, once a frame at most: a page whose script fails in a loop says so thousands of times a second,
+ *  and a bar drawn for each of them held the whole window, Stop and the pane's own cross with it. */
+let telling = false;
+function toldSoon() {
+    if (telling) return;
+    telling = true;
+    requestAnimationFrame(() => { telling = false; if (shown?.tab.pv && shown.parts.body.contains(shown.tab.pv.root)) told(shown.tab, shown.parts); });
 }
 
 /** The bar of servers over a page (`open`), or none: why a page may need its own server (where a build tool's source of
@@ -273,7 +286,9 @@ function serversBar(tab, open, { auto = false } = {}) {
         fill(start, el("span", { class: "server-none" }, `Starting ${script.command}…`));
         said.hidden = true;
         post("/api/servers/start", { path: page, shown: script.subject }).then(answer => {
-            if (answer.status === 200) return show({ ...answer.server, cmd: answer.server.command, started: true });
+            // It may have taken most of a minute: a person who types elsewhere by now, in the message box for one, keeps the focus.
+            const here = document.activeElement, away = !!here && here !== document.body && !here.closest(".pane");
+            if (answer.status === 200) return show({ ...answer.server, cmd: answer.server.command, started: true }, { focus: !away });
             if (!said.isConnected) return;
             [said.hidden, said.textContent] = [false, `It did not start: ${answer.error}.`];
             look(); // the package as it is now, which may be other than what was shown
@@ -386,5 +401,5 @@ addEventListener("message", e => {
         if (tab.log.lines.length < 200) tab.log.lines.push([kind, String(text ?? "").slice(0, 1000)]);
         tab.log[kind === "error" ? "errors" : "warnings"]++;
     } else return;
-    if (shown.parts.body.contains(tab.pv.root)) told(tab, shown.parts);
+    toldSoon();
 });

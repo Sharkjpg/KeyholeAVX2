@@ -6,8 +6,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { engineExe } from "./common.mjs";
+import { WINDOWS, engineExe } from "./common.mjs";
 import { plan } from "./engine/modes.mjs";
+import { holder } from "./engine/rig.mjs";
+import { releaseHome } from "./host/update-install.mjs";
 import { FILES, ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
 import { shortOf } from "./web/figures.js";
@@ -21,9 +23,11 @@ export function fileLine(last) {
     return { what: FILE, ok: true, says: `reads at ${last.rate.toFixed(2)} GB/s at the last load, ${last.word}`, todo: "", files: true };
 }
 
+/** A short program's output and errors, and its status: -1 where it could not be started. */
 function run(program, args, options = {}) {
     return new Promise(resolve => {
-        const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...options });
+        let child;
+        try { child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...options }); } catch (e) { return resolve({ out: "", err: e.message, code: -1 }); } // one that Windows refuses to run
         let out = "", err = "";
         child.stdout.setEncoding("utf8").on("data", chunk => (out += chunk));
         child.stderr.setEncoding("utf8").on("data", chunk => (err += chunk));
@@ -39,6 +43,25 @@ async function said(program, args) {
     const done = await run(program[0], [...program.slice(1), ...args]);
     try { return { ...JSON.parse(done.out.trim().split(/\r?\n/).filter(l => l.startsWith("{")).at(-1)), code: done.code }; } catch {
         return { code: done.code, error: (done.err.trim().split(/\r?\n/).at(-1) ?? "").replace(/^error: /, "").slice(0, 300) };
+    }
+}
+
+/** Where the engine's program `exe` is not there: that it is not, and what to do, in a release's folder or a clone; null where it is. */
+export function engineLack(exe, repo) {
+    if (fs.existsSync(exe)) return null;
+    return releaseHome(repo) ? { says: `${path.join("bin", path.basename(exe))} is not in Keyhole's folder`, todo: "An antivirus may have taken it, or the folder was not unpacked whole: unpack the release over it again." }
+        : { says: "not built", todo: "Build it: cargo build --release --manifest-path engine/Cargo.toml (docs/setup.md, step 5)." };
+}
+/** What to do where it is there and does not start. */
+export const engineHeld = repo => `${WINDOWS ? "An antivirus may hold it back, or it is not whole" : "It is not whole, or not marked as a program (chmod +x)"}: ${releaseHome(repo) ? "unpack the release over it again" : "build it again (docs/setup.md, step 5)"}.`;
+
+/** Poppler unpacked into Keyhole's tools/poppler (docs/setup.md, step 6) goes on this process's PATH, behind all that is there, as code.sh puts it on Claude Code's: the
+ *  model's Read takes pdftoppm from the PATH (tools/read.mjs). Windows' builds alone; Linux has it from its packages. */
+export function popplerOnPath(repo) {
+    const root = path.join(repo, "tools", "poppler"), list = () => (process.env.PATH ?? "").split(path.delimiter);
+    for (const name of WINDOWS && fs.existsSync(root) ? fs.readdirSync(root) : []) {
+        const dir = path.join(root, name, "Library", "bin");
+        if (fs.existsSync(path.join(dir, "pdftoppm.exe")) && !list().includes(dir)) process.env.PATH = [...list(), dir].join(path.delimiter);
     }
 }
 
@@ -79,8 +102,10 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
     line("Node.js", major > 18 || (major === 18 && minor >= 17), `version ${process.versions.node}`, "Node.js 18.17 or newer (26.13 was the one tried): docs/setup.md, step 1.");
     line("Git for Windows", bash ? true : "optional", bash ? "its bash runs the model's commands" : "not found beside git.exe on the PATH: the model cannot run commands, and Claude Code needs it",
         "Install Git for Windows, so that git.exe is on the PATH: docs/setup.md, step 1.");
-    const exe = engineExe(repo);
-    line("The engine", fs.existsSync(exe), fs.existsSync(exe) ? "there" : "not built", "Build it: cargo build --release --manifest-path engine/Cargo.toml (docs/setup.md, step 5).");
+    // The engine, and the GPU that it computes on and the path its CPU kernels take, by its own answer (`keyhole-engine gpu`, which opens the GPU as a start does, and
+    // none of its memory; the lines are further down). Not asked where it is not built, nor while the app's engine runs on it.
+    const exe = engineExe(repo), lack = engineLack(exe, repo), gpu = !ours && (!lack || engine[0] !== exe) ? await said(engine, ["gpu"]) : null, held = gpu?.code === -1;
+    line("The engine", !lack && !held, lack?.says ?? (held ? "there, and it does not start" : "there"), lack?.todo ?? (held ? engineHeld(repo) : ""));
 
     // The model files in the models' folder of the settings: those a start can run, each whole at its size; and for each
     // model with one, the extras its starts use, or go without (app/engine/modes.mjs: `used`, `without`, `faster`).
@@ -123,12 +148,8 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
     } else line("RAM", os.freemem() >= 9e9 ? true : "optional", `${gb(os.freemem())} GB free of ${gb(os.totalmem())}; the engine locks what the start asks for its experts, 8 GB at least`,
         "Close what holds RAM before a start: with less free, the engine holds fewer experts in RAM.");
 
-    // The GPU the engine computes on, through Vulkan, and the path its CPU kernels take: the engine's own answer
-    // (`keyhole-engine gpu`, which opens the GPU as a start does, and none of its memory). Not asked where it is not built,
-    // nor while the app's engine runs on it.
-    const gpu = !ours && (fs.existsSync(exe) || engine[0] !== exe) ? await said(engine, ["gpu"]) : null;
     if (ours) line("The GPU", true, "the app's engine runs on it now");
-    if (gpu) {
+    if (gpu && !held) {
         const found = gpu.bytes > 0, mem = gpu.budget || gpu.bytes;
         line("The GPU", found, found ? `${gpu.name}${gpu.integrated ? ", integrated: its memory is the PC's RAM" : ""}; ${gb(mem)} GB of it for the engine, through Vulkan` : `no Vulkan GPU found${gpu.error ? `: ${gpu.error}` : ""}`,
             linux ? "Install the GPU's Vulkan driver and the Vulkan loader (libvulkan1 and mesa-vulkan-drivers on Debian and Ubuntu), and put your user in the render group: docs/linux-app.md."
@@ -175,19 +196,17 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
             "A timeout resets the GPU's engine for a moment. Note what ran then; an engine ended in the middle of its work was one cause, which the scripts now avoid.");
     }
 
-    // The rig: two engines do not fit in memory, so a start waits while another job holds it.
-    const shared = bash ? (await run("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"])).out.trim() : "";
-    const who = path.join(shared || path.join(repo, "results", "cache"), "rig.lock", "who");
-    const holder = fs.existsSync(who) ? fs.readFileSync(who, "utf8").trim().slice(0, 300) : "";
-    line("The rig", ours || !holder ? true : "optional", ours ? "held by the app's engine" : holder ? `held by: ${holder}` : "free", "A start waits until that job ends (up to 3 minutes for a job, as long as another launch lasts).");
+    // The rig: two engines do not fit in memory, so a start waits while another job holds it (engine/rig.mjs; one that has ended holds it no more).
+    const who = ours ? "" : (await holder(repo)).slice(0, 300);
+    line("The rig", ours || !who ? true : "optional", ours ? "held by the app's engine" : who ? `held by: ${who}` : "free", "A start waits until that job ends (up to 3 minutes for a job, as long as another launch lasts).");
     if (!ours) {
         const answers = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
         line("The engine's port", !answers, answers ? `${port} answers already: another server runs there` : `${port} is free`, "Close the other server, or choose another port under Settings.");
     }
     const claude = await run(process.platform === "win32" ? "where" : "which", ["claude"]);
     line("Claude Code", claude.code === 0 ? true : "optional", claude.code === 0 ? "found: it can be opened on the engine from the app" : "not found: only the chat window", "Only if you want it as a client: install it so that claude is on the PATH.");
-    const poppler = fs.existsSync(path.join(repo, "tools", "poppler")) && fs.readdirSync(path.join(repo, "tools", "poppler")).some(dir => fs.existsSync(path.join(repo, "tools", "poppler", dir, "Library", "bin", "pdftoppm.exe")));
-    line("Poppler", poppler ? true : "optional", poppler ? "PDFs are read as pictures of their pages" : "not there: the model cannot open a PDF", "docs/setup.md, step 6, \"Poppler, for PDFs\".");
+    const poppler = (await run(WINDOWS ? "where" : "which", ["pdftoppm"])).code === 0; // where Read looks for it
+    line("Poppler", poppler ? true : "optional", poppler ? "PDFs are read as pictures of their pages" : "not there: the model cannot open a PDF", WINDOWS ? "docs/setup.md, step 6, \"Poppler, for PDFs\"." : "Install it: poppler-utils on Debian, Ubuntu and Fedora, poppler on Arch.");
     if (dialogs) return lines;
     const pwsh = await run(process.platform === "win32" ? "where" : "which", ["pwsh"]);
     line("PowerShell 7", pwsh.code === 0 ? true : "optional", pwsh.code === 0 ? "for the folder dialog" : "not found: a folder is typed, not chosen in a dialog", "Install PowerShell 7, or type the folder's path.");

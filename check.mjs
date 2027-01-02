@@ -32,7 +32,7 @@ const BROWSER = ["page", "page-line", "app-page", "look", "updates", "pane", "sm
 /** Each part's files. */
 const PARTS = {
     docs: ["*.md", "docs", "app/numbers.json", "app/cards.json"],
-    app: ["app", "chat.sh", "code.sh", "code-mcp.json", "keyhole-cli", "keyhole-cli.cmd", "engine/fixtures/qwen*", "engine/fixtures/nemo-*"],
+    app: ["app", "chat.sh", "code.sh", "code-mcp.json", "keyhole-cli", "keyhole-cli.cmd", "engine/fixtures/qwen*", "engine/fixtures/nemo-*", "engine/fixtures/glimmer-*"],
     window: ["app/native"],
     engine: ["engine"],
     gates: ["engine"],

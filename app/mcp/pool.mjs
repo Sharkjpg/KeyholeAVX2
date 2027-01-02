@@ -10,17 +10,19 @@ import { connect, START } from "./client.mjs";
 /** The pool. `cwd()`: the folder a program starts in; `changed()`: told whenever a server's state or tools change;
  *  `say(line)`: a line for the host's log, counts and seconds only. */
 export function pool({ cwd = () => process.cwd(), changed = () => {}, say = () => {}, seconds = START, start: starter = connect } = {}) {
-    const held = new Map(); // name → { name, key, server, state, why, link, starting, since, took }
+    const held = new Map(); // name → { name, key, server, state, why, link, starting, halt, since, took }
+    const ending = new Map(); // by name, the end of one that no longer is to run, while that lasts
     const tell = () => { try { changed(); } catch {} };
     function start(r) {
-        const t0 = Date.now();
-        Object.assign(r, { state: "starting", why: "", since: t0, link: null });
+        const t0 = Date.now(), halt = new AbortController();
+        Object.assign(r, { state: "starting", why: "", since: t0, link: null, halt });
         const mine = () => held.get(r.name) === r && !r.closed;
-        r.starting = starter(r.server, { cwd: cwd(), seconds,
+        // Once the one of its name before it has ended: that one may hold a port, a lock or a browser's folder until then.
+        r.starting = Promise.resolve(ending.get(r.name)).then(() => starter(r.server, { cwd: cwd(), seconds, signal: halt.signal,
             changed: () => { if (mine()) { say(`mcp: a server changed its list of tools: ${r.link?.tools.length ?? 0} tools now`); tell(); } },
-            ended: why => { if (mine() && r.state === "ready") { Object.assign(r, { state: "ended", why, since: Date.now() }); say("mcp: a server ended while it was ready"); tell(); } } })
+            ended: why => { if (mine() && r.state === "ready") { Object.assign(r, { state: "ended", why, since: Date.now() }); say("mcp: a server ended while it was ready"); tell(); } } }))
             .then(link => {
-                if (!mine()) { link.close(); throw new Error("it was ended"); }
+                if (!mine()) return link.close().then(() => { throw new Error("it was ended"); });
                 Object.assign(r, { link, state: "ready", took: (Date.now() - t0) / 1000, since: Date.now() });
                 say(`mcp: a server started in ${r.took.toFixed(1)} s (${link.kind}, the protocol's ${link.version}): ${link.tools.length} tools`);
                 tell();
@@ -39,12 +41,16 @@ export function pool({ cwd = () => process.cwd(), changed = () => {}, say = () =
         tell();
         return promise;
     }
+    /** Ends a server that no longer is to run, also one that is still starting; resolves when it has ended. */
     function end(r) {
         r.closed = true;
         held.delete(r.name);
         const link = r.link;
         r.link = null;
-        return link ? link.close() : r.starting ? r.starting.then(l => l.close(), () => {}) : Promise.resolve();
+        r.halt.abort();
+        const done = Promise.resolve(link ? link.close() : r.starting?.then(l => l.close())).catch(() => {}).then(() => { if (ending.get(r.name) === done) ending.delete(r.name); });
+        ending.set(r.name, done);
+        return done;
     }
     const view1 = r => ({ state: r.state, why: r.why, since: r.since, took: r.took ?? null,
         ...(r.link && { tools: r.link.tools.length, kind: r.link.kind, version: r.link.version }) });
@@ -106,6 +112,6 @@ export function pool({ cwd = () => process.cwd(), changed = () => {}, say = () =
             try { return { tools: link.tools, instructions: link.instructions, kind: link.kind, version: link.version, took: (Date.now() - t0) / 1000 }; } finally { await link.close(); }
         },
         held: name => held.get(name)?.link ?? null,
-        close: () => Promise.all([...held.values()].map(end)),
+        close: () => { [...held.values()].forEach(end); return Promise.all([...ending.values()]); },
     };
 }

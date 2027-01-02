@@ -8,6 +8,8 @@ import { page, post, redraw } from "./page.js";
 const shown = new Set(); // the questions whose subject has been shown whole
 const cut = name => (String(name).length > 40 ? String(name).slice(0, 39) + "…" : String(name)); // a tool's name on a button
 const asked = new Map(); // when each question came to the page
+/** Why a server on this PC is asked about: in a `wide` folder the command line of any program of the person's may name it (host/servers.mjs). */
+const notOwn = wide => `Nothing says that this server on this PC is this folder's own (${wide ? "the folder is too wide to tell by its command line" : "its command line does not name the folder"})`;
 
 // What the person has picked and typed of a question of the model's, kept while its row is drawn again.
 const drafts = new Map();
@@ -119,8 +121,8 @@ export function question(item, how = {}) {
         kind === "command" && el("p", { class: "ask-why" }, "“For the session” allows this exact text again, whatever the files it runs hold by then. “Allow everything” stops all questions: a command can do anything you can do on this PC."),
         kind === "tool" && el("p", { class: "ask-why" }, "“For the session” allows this tool again with these exact arguments; “in this chat”, with any arguments in this conversation; “always”, in every conversation, until Settings, MCP servers, asks again. No other tool of the server is allowed by it. The server's tool does whatever the server does with them, on this PC and beyond it. “Allow everything” stops all questions, also those before commands."),
         kind === "server" && el("p", { class: "ask-why" }, "It runs as the model's commands run, in the package's folder, and ends with the app or with Stop. The package manager runs the scripts listed under its command, in that order, with the package's own programs and settings (node_modules, .npmrc), whatever those files hold by then."),
-        kind === "site" && item.name === "Look" && el("p", { class: "ask-why" }, "Nothing says that this server on this PC is this folder's own (its command line does not name the folder): the model gets its page as a picture."),
-        kind === "site" && item.name === "Show" && el("p", { class: "ask-why" }, "Nothing says that this server on this PC is this folder's own (its command line does not name the folder): its page is loaded beside the chat, and the model is told what went wrong as it loaded."),
+        kind === "site" && item.name === "Look" && el("p", { class: "ask-why" }, `${notOwn(state.wide)}: the model gets its page as a picture.`),
+        kind === "site" && item.name === "Show" && el("p", { class: "ask-why" }, `${notOwn(state.wide)}: its page is loaded beside the chat, and the model is told what went wrong as it loaded.`),
         kind !== "command" && kind !== "write" && kind !== "tool" && kind !== "server" && el("p", { class: "ask-why" },
             (why ? `Reading in ${key} cannot be allowed for the session: ${why}. ` : item.ask.secret ? "Its text would be part of this conversation, and the model chooses the words of its web searches. " : "")
                 + "“Allow everything” stops all questions, also those before commands."));

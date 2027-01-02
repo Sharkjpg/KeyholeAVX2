@@ -55,10 +55,13 @@ function read(file) {
     return { error: `${file} is not plain JSON (it may have comments, which a rewrite would lose), so it was left as it is: add these lines to it by hand` };
 }
 
+/** Writes the settings, whole, in place of the file that the name leads to (a link to a folder of dotfiles stays one), with
+ *  that file's rights: it may hold the keys of other providers, which only its user may read. */
 function write(file, config) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file + ".writing", JSON.stringify(config, null, 2) + "\n");
-    fs.renameSync(file + ".writing", file);
+    const to = fs.existsSync(file) ? fs.realpathSync(file) : file, was = fs.statSync(to, { throwIfNoEntry: false });
+    fs.writeFileSync(to + ".writing", JSON.stringify(config, null, 2) + "\n", { mode: was ? was.mode & 0o777 : 0o666 });
+    fs.renameSync(to + ".writing", to);
 }
 
 /** Whether OpenCode is set up for the engine `served` (url, id, ctx, sees): the file, `set` (its provider keyhole is

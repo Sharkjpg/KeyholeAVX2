@@ -28,15 +28,20 @@ const pieces = line => line.flatMap(([kind, text]) => (kind ? [el("span", { clas
 export const shownText = tab => (tab.live ? (tab.live.append ? tab.file?.text ?? "" : "") + tab.live.content : tab.file?.text ?? "").replaceAll("\r\n", "\n");
 
 /** The rows of the view brought to `text`: a line that is as it was keeps its node, so a file being written is built
- *  again only where it grew. */
+ *  again only where it grew. The rows are walked along with the lines, never asked for by their number, which the browser counts from the
+ *  first one again after every change: 40,000 lines took 15 s so. */
 function rows(view, text, lang) {
-    const lines = coloured(text, lang), keys = lines.map(line => JSON.stringify(line)), box = view.lines;
+    const lines = coloured(text, lang), keys = lines.map(line => JSON.stringify(line)), box = view.lines, fresh = document.createDocumentFragment();
+    let next = box.firstChild;
     keys.forEach((key, i) => {
+        const was = next;
+        next = was && was.nextSibling;
         if (view.keys[i] === key) return;
         const row = el("div", { class: "ln" }, el("span", { class: "t" }, pieces(lines[i])));
-        if (box.children[i]) box.replaceChild(row, box.children[i]); else box.append(row);
+        if (was) box.replaceChild(row, was); else fresh.append(row);
     });
-    while (box.children.length > keys.length) box.lastChild.remove();
+    while (next) { const gone = next; next = gone.nextSibling; gone.remove(); }
+    box.append(fresh);
     view.keys = keys;
     box.style.setProperty("--digits", String(Math.max(2, String(keys.length).length)));
     return keys.length;
@@ -151,7 +156,7 @@ function colour(tab) {
     const e = tab.edit;
     if (!e?.input) return;
     const text = e.input.value, count = text.split("\n").length;
-    if (text.length <= PLAIN) e.under.firstChild.replaceChildren(...pieces(paint(text, endingOf(tab.path))), "\n");
+    if (text.length <= PLAIN) fill(e.under.firstChild, pieces(paint(text, endingOf(tab.path))), "\n");
     if (e.counted !== count) { e.counted = count; e.gutter.textContent = Array.from({ length: count }, (x, i) => i + 1).join("\n"); }
     place(tab);
 }

@@ -208,6 +208,15 @@ try {
         delete t.reading; delete t.left;
         return [was, reads];
     })()`), ["Summarising the conversation…", "Reading 27,373 tokens to summarise them, about 2 minutes left…"]);
+    // How long each part takes is reckoned from what this engine has done so far: one that reads 2,000 tokens a second needs 10 s for
+    // what one of 120 needs 3 minutes for, as the note said of every engine.
+    assert.deepStrictEqual(await room.run(`(async () => {
+        const { page } = await import("/ui/page.js"), { render } = await import("/ui/items.js"), s = page.state.status, was = s.counts, said = item => render({ t: "note", kind: "compact", text: "", ...item }, 0).querySelector("summary").textContent;
+        s.counts = { ...was, rate: 200, read: 2000 };
+        const got = [said({ state: "summarising", room: 8192, keep: 8000 }), said({ state: "reading", ms: 20000, to: 21000 })];
+        s.counts = was;
+        return [/up to (.*?)\\. Then .* about (.*?), and/.exec(got[0]).slice(1), /\\((.*?)\\)/.exec(got[1])[1]];
+    })()`), [["40 s", "5 s"], "21,000 tokens, about 10 s"]);
     await room.until(`document.querySelector(".note.compact:not(.busy)") && !document.querySelector(".btn.stop")`, "the room to be made and the turn to go on");
     assert.match(await room.run(`document.querySelector(".note.compact summary").textContent`), /^The earlier conversation was replaced by a summary: [\d,]+ tokens became [\d,]+ \(\d+ s to summarise/);
     assert.deepStrictEqual(await room.run(`[document.querySelector(".note.compact").open, /^answer \\d+$/.test([...document.querySelectorAll(".reply")].at(-1).textContent)]`), [false, true]); // folded, and the task went on by itself

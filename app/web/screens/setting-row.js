@@ -35,7 +35,7 @@ export const changed = at => (at.app.schema ?? []).filter(item => away(item, at)
 export function scope(app, word, ctx = 0) {
     const file = (app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === word));
     const f = (ctx && app.fitsAt?.[ctx]?.[file?.id]) || app.fits?.byFile?.[file?.id] || {};
-    return { app, s: app.settings, word: F.goesBy(app, word), auto: { ramGb: f.ram ?? null, vramGb: f.vram ?? null }, fitted: f, ctxNow: ctx || app.settings.context || f.context || 32768 };
+    return { app, s: app.settings, word: F.goesBy(app, word), file, auto: { ramGb: f.ram ?? null, vramGb: f.vram ?? null }, fitted: f, ctxNow: ctx || app.settings.context || f.context || 32768 };
 }
 /** Whether a start of the mode `word` takes the setting. */
 export const takes = (item, word) => !item.only || item.only.words.includes(word);
@@ -95,10 +95,10 @@ function control(item, at) {
 const unitOf = item => el("span", { class: "unit", "aria-hidden": item.unit ? null : "true" }, item.unit ?? "");
 /** Under the RAM's row, where the RAM set is less than this PC could give the chosen file's experts outside VRAM: what
  *  the most it could give does (every expert in memory, or as many as this PC leaves room for), and a button that sets
- *  it. */
+ *  it. Nothing where the RAM set holds them all too: the most has 1 GB to spare. */
 function ramShort(at) {
-    const { s, fitted } = at, best = fitted.need != null && fitted.room != null ? Math.min(fitted.need, fitted.room) : null;
-    if (s.ramGb == null || best == null || s.ramGb >= best) return null;
+    const { s, file, fitted } = at, best = fitted.need != null && fitted.room != null ? Math.min(fitted.need, fitted.room) : null;
+    if (s.ramGb == null || best == null || s.ramGb >= best || (file?.fit && F.inRam(file.fit, fitted, s.ramGb).holds >= fitted.lacks)) return null;
     const what = fitted.need <= fitted.room ? `This file keeps every expert in memory at ${best} GB; at ${s.ramGb} GB the rest is read from the drive. `
         : `This PC can give this file's experts ${best} GB of RAM, more of them than ${s.ramGb} GB hold, so fewer are read from the drive. `;
     return el("p", { class: "setting-note warm", "data-name": "ram-short" }, what,
@@ -114,19 +114,26 @@ function savedNote(at) {
     return el("p", { class: "setting-note plain", "data-name": "saved-note" }, `100,000 tokens ≈ ${size} GB on the drive.`,
         at.s.saved && ` Kept now: ${chats} chat${chats === 1 ? "" : "s"}, ${(bytes / 1e9).toFixed(1)} GB.`);
 }
+let adding = { name: "", value: "" }; // the further switch being added, kept across the screen's drawings
 /** The further switches: a variable of the engine's process by its name, from the list the engine knows (for a model of exact
  *  mode alone, those it takes), and a value. */
 function switches(list, known) {
     const rows = list.map((sw, i) => el("span", { class: "switch-line" }, el("code", {}, `${sw.name}=${sw.value}`),
         el("button", { type: "button", class: "link small", onclick: () => set({ switches: list.filter((x, k) => k !== i) }) }, "Remove")));
-    const name = el("select", { "aria-label": "The switch's name", "data-name": "switch-name" }, known.filter(k => !list.some(sw => sw.name === k.name)).map(k => el("option", { value: k.name }, k.name)));
-    const value = el("input", { type: "text", "aria-label": "The switch's value", "data-name": "switch-value", placeholder: "value", maxLength: 200 });
+    const free = known.filter(k => !list.some(sw => sw.name === k.name));
+    const name = el("select", { "aria-label": "The switch's name", "data-name": "switch-name" }, free.map(k => el("option", { value: k.name, selected: k.name === adding.name }, k.name)));
+    const value = el("input", { type: "text", "aria-label": "The switch's value", "data-name": "switch-value", placeholder: "value", maxLength: 200, value: adding.value, oninput: e => { adding.value = e.target.value; } });
     const says = el("span", { class: "setting-says shown", "aria-live": "polite" });
     const tell = () => { const k = known.find(k => k.name === name.value); says.textContent = k ? (k.only?.says ? `${k.only.says} ` : "") + k.says : ""; };
-    name.addEventListener("change", tell);
+    name.addEventListener("change", () => { adding.name = name.value; tell(); });
     tell();
-    return el("span", { class: "switch-list" }, rows, known.length > list.length && el("span", { class: "switch-line" }, name, value,
-        el("button", { type: "button", class: "btn small", onclick: () => set({ switches: [...list, { name: name.value, value: value.value }] }) }, "Add"), says));
+    const add = async () => {
+        const asked = { name: name.value, value: value.value };
+        adding = { name: "", value: "" };
+        await set({ switches: [...list, asked] });
+        if (wrong.switches) { adding = asked; again(); } // refused, as the row says: it stays, to be mended
+    };
+    return el("span", { class: "switch-list" }, rows, free.length > 0 && el("span", { class: "switch-line" }, name, value, el("button", { type: "button", class: "btn small", "data-name": "switch-add", onclick: add }, "Add"), says));
 }
 
 /** A setting's line. `short`: the name it goes by among the Start page's fields, where its "default" stands after its

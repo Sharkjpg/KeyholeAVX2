@@ -10,7 +10,7 @@ export const place = (folder, home, n = 40) => { const p = String(folder ?? "").
 export const named = id => String(id ?? "").replace(/^NemoChonk-Nano-95B-A7B-Preview/, "NemoChonk-Nano").replace(/-\d{5}-of-\d{5}$/, "");
 
 export function top(c, state, view, home) {
-    const runs = state.app?.phase !== "idle" && state.app?.ran, name = runs ? named(state.status?.model || runs.own?.name || (state.app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(m => m.word === runs.mode))?.id || runs.mode) : state.app ? "" : named(state.status?.model), narrow = c.w < 62;
+    const runs = !["idle", "ended"].includes(state.app?.phase) && state.app?.ran, name = runs ? named(state.status?.model || runs.own?.name || (state.app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(m => m.word === runs.mode))?.id || runs.mode) : state.app ? "" : named(state.status?.model), narrow = c.w < 62;
     let x = c.line(1, 0, narrow ? [["◉ ", "orange"]] : [["◉ ", "orange"], ["Keyhole  ", "bold"]]);
     for (const [key, words] of SCREENS) x = c.line(x, 0, narrow ? [[` ${words} `, key === view ? "filled" : "dim"]] : pill(words, key === view));
     const where = [[place(state.folder, home, 28), "dim"]], what = name ? [["● ", state.status?.ready ? "good" : "amber"], [name, "teal"]] : state.app ? [["no model is running", "dim"]] : [], room = c.w - x - 3;

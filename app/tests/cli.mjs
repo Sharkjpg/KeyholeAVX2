@@ -123,7 +123,7 @@ try {
     // Ctrl+Break.
     const runner = path.join(top, "runner.mjs"), fake = path.join(import.meta.dirname, "fake.mjs");
     const starter = (file, root) => fs.writeFileSync(file, `import { main } from ${JSON.stringify(pathToFileURL(path.join(root, "app", "cli.mjs")).href)};\nprocess.stdin.on("data", typed => process.emit(String(typed).startsWith("b") ? "SIGBREAK" : "SIGINT")).unref();\n`
-        + `main(process.argv.slice(2), { engine: [process.execPath, ${JSON.stringify(fake)}], get: ${repository}, waits: [+(process.env.GET_WAIT ?? 0.2), 0.3], ...(process.env.ANSWER && { answer: async () => process.env.ANSWER }) }).then(code => (process.exitCode = code), e => { console.error(e.message); process.exitCode = 1; });\n`);
+        + `main(process.argv.slice(2), { engine: [process.execPath, ${JSON.stringify(fake)}], get: ${repository}, waits: [+(process.env.GET_WAIT ?? 0.2), 0.3], ...(process.env.ANSWER && { answer: async () => { if (process.env.ANSWER_ENGINE) { const fs = await import("node:fs"); fs.mkdirSync(process.env.ANSWER_ENGINE, { recursive: true }); fs.writeFileSync(process.env.ANSWER_ENGINE + "/who", "owner, since 10:00:00: serve (process " + process.pid + ")"); } return process.env.ANSWER; } }) }).then(code => (process.exitCode = code), e => { console.error(e.message); process.exitCode = 1; });\n`);
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KEYHOLE_"))), HOME: top,
         ...(process.platform === "win32" ? { LOCALAPPDATA: top } : { XDG_DATA_HOME: top }), KEYHOLE_RIG_HELD: "1", KEYHOLE_ELSEWHERE: "0", FAKE_SEEN: seen, FAKE_LOAD_MS: "200" };
     const runs = (file, own) => (args, more = {}) => {
@@ -244,6 +244,11 @@ try {
     assert.match(err, new RegExp(`^${muse}: the older part of this context lies in RAM, which takes 3\\.5 GB: a chat slows down faster past (?:155,648|131,072) tokens\n`));
     const long = JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1));
     assert.deepEqual([code, long.args.slice(1), long.env.KEYHOLE_PARK, long.env.KEYHOLE_RAM_GB], [1, ["--ctx", "262144", "--head", path.join(folder, home, `${draft}.gguf`), "--port", String(port), "--ctx", "262144"], "2", undefined]);
+    // Its vision file is no draft model: without that one the card holds the whole context, and nothing is said of RAM.
+    fs.rmSync(path.join(folder, home, `${draft}.gguf`));
+    sparse(folder, { [`${home}/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`]: 2055298080 });
+    [, , err] = await whole(["serve", "muse-glimmer", "--ctx", "262144"], { FAKE_END_MS: "100" });
+    assert.ok(err.startsWith("the draft model is not here, so replies come slower"), err);
     fs.rmSync(path.join(folder, home), { recursive: true });
     // For a program (docs/other-tools.md, "A serve, as JSON lines"): its lines alone on standard output, the engine's on
     // standard error; when the model is loaded; the key of --lan in them and nowhere else; its end as asked, here through

@@ -81,6 +81,18 @@ try {
     assert.equal(fs.existsSync(jsonc + ".before-keyhole"), false);
     fs.rmSync(jsonc);
 
+    // A name that is a link, to a file that only its user may read (a folder of dotfiles): both stay so.
+    if (process.platform !== "win32") {
+        const dotfile = path.join(top, "dotfile.json"), rights = () => [fs.lstatSync(json).isSymbolicLink(), fs.statSync(json).mode & 0o777];
+        fs.renameSync(json, dotfile);
+        fs.chmodSync(dotfile, 0o600);
+        fs.symlinkSync(dotfile, json);
+        setUp(served);
+        assert.deepEqual([...rights(), read(dotfile).model], [true, 0o600, "keyhole/Qwen4-35B-A3B-UD-IQ4_XS"]);
+        undo();
+        assert.deepEqual([...rights(), read(dotfile)], [true, 0o600, { ...theirs, model: "openai/gpt-6" }]);
+    }
+
     // The terminal's command: the engine's /v1/models says the model, its context and whether it sees pictures.
     const server = http.createServer((req, res) => {
         res.writeHead(req.url === "/v1/models" ? 200 : 404, { "content-type": "application/json" });

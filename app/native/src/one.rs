@@ -1,6 +1,6 @@
 //! One app at a time, and the message box. The first start holds a named mutex for as long as it runs, its host's end
-//! included. A second start brings the first one's window to the front and ends; if the first one has no window any
-//! more (it is closing, and its host is stopping the engine), the second waits for it to end, then starts. If the first
+//! included. A second start brings the first one's window to the front and ends, a moment later where the first is only just
+//! opening it; if the first one has no window any more (it is closing, and its host is stopping the engine), the second waits for it to end, then starts. If the first
 //! one's host waits for Claude Code's terminal, which keeps the engine until it is closed (`waits`), the second says so
 //! and ends.
 //!
@@ -92,17 +92,18 @@ mod windows {
                 super::waits(false);
                 return true;
             }
-            let window = FindWindowW(wide(CLASS).as_ptr(), null());
-            if !window.is_null() {
-                if IsIconic(window) != 0 {
-                    ShowWindow(window, SW_RESTORE);
-                }
-                SetForegroundWindow(window);
-                return false;
-            }
-            // The first one is closing: it ends within crate::HOST_ENDS and a little more, unless its host waits for
-            // Claude Code's terminal (marked a moment after its window closed: looked for while this one waits).
+            // The first one's window to the front. Without one it has only just been started, and has it in a moment; or it is
+            // closing: it ends within crate::HOST_ENDS and a little more, unless its host waits for Claude Code's terminal
+            // (marked a moment after its window closed). Each is looked for while this one waits.
             for _ in 0..200 {
+                let window = FindWindowW(wide(CLASS).as_ptr(), null());
+                if !window.is_null() {
+                    if IsIconic(window) != 0 {
+                        ShowWindow(window, SW_RESTORE);
+                    }
+                    SetForegroundWindow(window);
+                    return false;
+                }
                 if super::waiting() {
                     say(super::WAITS);
                     return false;
@@ -193,17 +194,18 @@ mod linux {
             super::waits(false);
             return true;
         }
-        if let Ok(mut first) = UnixStream::connect(socket()) {
-            let _ = first.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut said = [0u8; 2];
-            if first.write_all(b"show\n").is_ok() && first.read(&mut said).is_ok_and(|n| n > 0) {
-                return false; // the first one's window is in front now
-            }
-        }
-        // The first one is closing: it ends within crate::HOST_ENDS and a little more, unless its host waits for Claude
-        // Code's terminal (marked a moment after its window closed: looked for while this one waits).
+        // The first one is asked for its window. Without one it has only just been started, and has it in a moment; or it is
+        // closing: it ends within crate::HOST_ENDS and a little more, unless its host waits for Claude Code's terminal (marked
+        // a moment after its window closed). Each is looked for while this one waits.
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(40) {
+            if let Ok(mut first) = UnixStream::connect(socket()) {
+                let _ = first.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut said = [0u8; 2];
+                if first.write_all(b"show\n").is_ok() && first.read(&mut said).is_ok_and(|n| n > 0) {
+                    return false; // the first one's window is in front now
+                }
+            }
             if file.try_lock().is_ok() {
                 let _ = HELD.set(file);
                 super::waits(false);

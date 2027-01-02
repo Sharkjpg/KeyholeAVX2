@@ -13,12 +13,19 @@ export function el(tag, props = {}, ...children) {
         else if (key in node && key !== "list") node[key] = value;
         else node.setAttribute(key, value === true ? "" : value);
     }
-    node.append(...kids(children));
+    add(node, kids(children));
     return node;
 }
 /** Children as they are given: nested lists, with nothing where a condition did not hold. */
 export const kids = children => children.flat(4).filter(child => child != null && child !== false && child !== "" && child !== 0);
-export const fill = (node, ...children) => node.replaceChildren(...kids(children));
+// A call takes some 100,000 arguments at most, and a long file's code in its colours has more parts than that: they go in by so many.
+const MANY = 10000;
+const add = (node, more) => { for (let i = 0; i < more.length; i += MANY) node.append(...more.slice(i, i + MANY)); };
+export function fill(node, ...children) {
+    const now = kids(children);
+    node.replaceChildren(...now.slice(0, MANY));
+    add(node, now.slice(MANY));
+}
 /** A node's words, or another property of it (`key`), written where it is another than the node has: what is told of many times a second is then drawn only
  *  as it changes. */
 export const put = (node, value, key = "textContent") => { if (node[key] !== value) node[key] = value; };

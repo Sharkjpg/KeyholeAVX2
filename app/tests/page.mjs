@@ -243,6 +243,7 @@ $$ \\sum_{i=1}^n i $$\`);
     assert.deepStrictEqual(await readQuestion(path.join(fs.realpathSync(process.cwd()), ".env"), "the question before the read of .env"),
         ["Read this? By its name, it may hold passwords or keys", ["Read once", "Deny", "Allow this file for the session", "Allow everything"],
             `Its text would be part of this conversation, and the model chooses the words of its web searches. ${everything}`]);
+    assert.strictEqual(await page.run(`document.querySelector(".status-line .word").textContent`), "Asks to read .env"); // not "outside the folder", where it is not
     await page.shot("3f-asks-to-read-secrets-dark");
     await page.click("Deny");
     await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).textContent === "Then I read none of them."`, "the turn after the three refusals");
@@ -473,6 +474,48 @@ $$ \\sum_{i=1}^n i $$\`);
         [...document.querySelectorAll(".reply")].at(-2).textContent, [...document.querySelectorAll(".reply")].at(-1).textContent, [...document.querySelectorAll(".tool .about")].at(-1).textContent.includes(${JSON.stringify(tags)})]`),
         [title, 0, "Say " + tags, "Thinking " + tags, "A reply " + tags, "Done " + tags, true]);
 
+    // What a model may write that the page's own code trips over keeps nothing else from being drawn. A file's content given as the
+    // object it is to hold (the tool takes it so): its row shows the text that is written. A reply that cannot be read as
+    // Markdown at all (quotes in quotes, thousands deep) stands as it was written; the reply after it is drawn. Before, the
+    // chat drew nothing more from there on, no question either, and a reload showed an empty page.
+    const deep = ">".repeat(20000) + " down";
+    fake.script.push({ blocks: [{ name: "Write", input: { file_path: "stock.json", mode: "create", content: { mug: 14, "<b>": [1] } } }] }, { blocks: [{ text: deep }] }, { blocks: [{ text: "# One" + String.fromCharCode(0x2028) + "two\n\n```constructor\nx\n```" }] });
+    await page.say("Write the stock");
+    await page.until(`!document.querySelector(".btn.stop") && document.querySelector(".log .column > :last-child")?.textContent.includes(" down")`, "the reply that cannot be read");
+    assert.deepStrictEqual(await page.run(`(t => [t.querySelector(".about").textContent, t.querySelector(".went").textContent, t.querySelector("pre.out").textContent, document.querySelectorAll(".log b").length])([...document.querySelectorAll(".tool")].at(-1))`),
+        ["stock.json", "written", fs.readFileSync("stock.json", "utf8"), 0]);
+    assert.deepStrictEqual(await page.run(`(n => [n.querySelector("pre.out").textContent, n.querySelectorAll(".turn-end .again").length])(document.querySelector(".log .column > :last-child"))`), [deep, 1]);
+    await page.say("And once more");
+    await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).querySelector("h3")?.textContent.startsWith("One")`, "the reply after it");
+    assert.ok(page.errors.splice(0).every(e => /call stack|Invalid regular expression/.test(e)), "the console says why, and nothing else");
+
+    // An edit's lines are code as a write's are: a mark that turns the writing around is shown by its number, and turns nothing.
+    fake.script.push({ blocks: [{ name: "Edit", input: { file_path: "stock.json", old_string: "14", new_string: "15" + String.fromCharCode(0x202e) } }] }, { blocks: [{ text: "One more mug." }] });
+    await page.say("One more mug");
+    await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).textContent === "One more mug."`, "the edit");
+    assert.deepStrictEqual(await page.run(`[...[...document.querySelectorAll(".tool")].at(-1).querySelectorAll(".diff .odd")].map(o => [o.dataset.odd, getComputedStyle(o).unicodeBidi, o.parentElement.parentElement.className])`), [["U+202E", "isolate", "add"]]);
+    // A turn of a second less than two minutes, and a bit: "1 min 60 s" stood under it.
+    assert.deepStrictEqual(await page.run(`import("/ui/stamp.js").then(({ ended }) => [119700, 59940, 60000, 125000].map(took => ended({ at: 1, took }).children[2].textContent))`), ["2 min 0 s", "59.9 s", "1 min 0 s", "2 min 5 s"]);
+    // What is typed while a message is on its way is the next one's: it stays in the box. Cells copied out of a spreadsheet, which come
+    // as text with a picture of them, go in as text; a picture alone, or a copied picture's file with its path, is a picture.
+    fake.script.push({ blocks: [{ text: "Taken." }] });
+    await page.run(`(box => { box.focus(); box.value = "The first"; box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); box.value += " and the next"; box.dispatchEvent(new Event("input")); })(document.querySelector(".box"))`);
+    await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).textContent === "Taken."`, "the reply");
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".user-text")].at(-1).textContent, document.querySelector(".box").value]`), ["The first", " and the next"]);
+    assert.deepStrictEqual(await page.run(`(async () => {
+        const dot = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="), c => c.charCodeAt(0)), box = document.querySelector(".box"), out = [];
+        for (const [text, name] of [["a\\tb\\n1\\t2", "image.png"], ["", "image.png"], ["/home/me/cat.png", "cat.png"]]) {
+            const data = new DataTransfer(), paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+            if (text) data.setData("text/plain", text);
+            data.items.add(new File([dot], name, { type: "image/png" }));
+            box.dispatchEvent(paste);
+            await new Promise(r => setTimeout(r, 50));
+            out.push([paste.defaultPrevented, document.querySelector(".under").textContent.startsWith("This model does not see pictures")]);
+        }
+        box.value = ""; box.dispatchEvent(new Event("input"));
+        return out;
+    })()`), [[false, false], [true, true], [true, true]]);
+
     // A background command (host/jobs.mjs), asked for as every command is: its row runs, open, with its last lines, where
     // its output goes and a Stop; then it says how it ended. Another, stopped from its row, says so.
     const JOB = `[...document.querySelectorAll(".tool")].at(-1)`;
@@ -492,6 +535,18 @@ $$ \\sum_{i=1}^n i $$\`);
     await page.until(`!${JOB}.matches(".job-live")`, "the job's end", 8000);
     assert.deepStrictEqual(await page.run(`[/^exit 0 · \\d+ s$/.test(${JOB}.querySelector(".went").textContent), ${JOB}.querySelector(".went").className, ${JOB}.querySelector(".live-tail").textContent, !!${JOB}.querySelector("[data-name=job-stop]")]`),
         [true, "went done", "first line\nsecond line", false]);
+    // While a job writes, its row takes the lines in place: Stop stays the same button, with the keyboard's focus, so that a press
+    // that lasts while a line comes is taken. Made again with each line, the button lost it.
+    fake.script.push({ blocks: [{ name: "Bash", input: { command: "for i in $(seq 1 600); do echo line $i; sleep 0.05; done", background: true } }] }, { blocks: [{ text: "It writes." }] });
+    await page.say("And one that writes");
+    await runOnce();
+    await page.until(`${JOB}.matches(".job-live") && ${JOB}.querySelector(".about").textContent.startsWith("for i") && /line \\d+$/.test(${JOB}.querySelector(".live-tail").textContent) && !document.querySelector(".btn.stop")`, "the job's lines");
+    const [stopX, stopY, lineThen] = await page.run(`(b => { window.stop9 = b; b.scrollIntoView({ block: "center" }); b.focus(); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, ${JOB}.querySelector(".live-tail").textContent]; })(${JOB}.querySelector("[data-name=job-stop]"))`);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: stopX, y: stopY, button: "left", clickCount: 1 });
+    await page.until(`${JOB}.querySelector(".live-tail").textContent !== ${JSON.stringify(lineThen)}`, "more of its lines");
+    assert.deepStrictEqual(await page.run(`[window.stop9.isConnected, document.activeElement === window.stop9]`), [true, true]);
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: stopX, y: stopY, button: "left", clickCount: 1 });
+    await page.until(`/^stopped · \\d+ s$/.test(${JOB}.querySelector(".went").textContent)`, "the job stopped by that press", 8000);
     fake.script.push({ blocks: [{ name: "Bash", input: { command: "sleep 30", background: true } }] }, { blocks: [{ text: "A long one." }] });
     await page.say("And a long one");
     await runOnce();

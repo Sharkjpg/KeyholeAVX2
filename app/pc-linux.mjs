@@ -38,9 +38,13 @@ let shares = false; // the GPU is an integrated one: its memory is the PC's RAM,
 /** The engine's answer to `gpu` (engine/src/cli/tools.rs: { name, bytes, budget, integrated, faster_reading, simd }, or { error, simd }
  *  where it found no GPU), or null where it could not be asked. `program`: its command, [the exe] or a stand-in's
  *  [node, script]. */
-export const said = (program = [engineExe()]) => new Promise(resolve => execFile(program[0], [...program.slice(1), "gpu"], { timeout: 10000 }, (e, out) => {
-    try { resolve(JSON.parse(String(out).trim().split(/\r?\n/).filter(l => l.startsWith("{")).at(-1))); } catch { resolve(null); }
-}));
+export const said = (program = [engineExe()]) => new Promise(resolve => {
+    try {
+        execFile(program[0], [...program.slice(1), "gpu"], { timeout: 10000, windowsHide: true }, (e, out) => {
+            try { resolve(JSON.parse(String(out).trim().split(/\r?\n/).filter(l => l.startsWith("{")).at(-1))); } catch { resolve(null); }
+        });
+    } catch { resolve(null); } // a program that Windows refuses to run
+});
 
 /** The GPU the engine takes, as the engine says it: { name, bytes, integrated, fast } (pc.mjs, `parts`). The kernel knows no NVIDIA card's memory,
  *  and of an integrated GPU's only the part the BIOS set aside (1 GB of the 50 that a Radeon 890M may use in a PC of

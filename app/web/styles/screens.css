@@ -43,6 +43,8 @@
 .field-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 10px; }
 .field-row > span:first-child { color: var(--muted); font-size: var(--small); }
 .field-row select { width: 100%; }
+.file-choice { display: flex; gap: 8px; min-width: 0; } /* the files, and beside them the button that adds one */
+.file-choice select { flex: 1; min-width: 0; }
 .folder-row { display: flex; gap: 6px; min-width: 0; }
 .folder-row input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; }
 .recent { color: var(--faint); }
@@ -217,11 +219,12 @@ button.model-pick:hover { background: var(--hover); }
 .family { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: none; color: var(--second); font: inherit; font-weight: 500; cursor: pointer; }
 .family:hover { background: var(--hover); }
 .family[aria-pressed="true"] { background: var(--here); color: var(--text); }
-/* A family's kinds under its tab: words on a line, the chosen one underlined. */
-.kinds { display: flex; flex-wrap: wrap; gap: 0 18px; border-bottom: 1px solid var(--line); }
-.kind { display: inline-flex; align-items: center; gap: 7px; height: 30px; margin-bottom: -1px; padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: inherit; font-size: var(--small); font-weight: 500; cursor: pointer; }
-.kind:hover { color: var(--text); }
-.kind[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--text); }
+/* A family's kinds under its tab: the tabs of one bar, drawn as the right bar's Engine and Files are (side.css), so that they are seen to be tabs. */
+.kinds { display: flex; flex-wrap: wrap; align-self: flex-start; max-width: 100%; padding: 3px; gap: 3px; border: 1px solid var(--edge); border-radius: 9px; background: var(--well); }
+.kind { display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: center; gap: 8px; min-width: 104px; height: 30px; padding: 0 16px; border: 0; border-radius: 6px; background: none; color: var(--second); font: inherit; font-weight: 500; cursor: pointer; }
+@media (max-width: 620px) { .kind { min-width: 0; padding: 0 9px; } } /* four on one line in the narrowest window */
+.kind:hover { background: var(--hover); color: var(--text); }
+.kind[aria-pressed="true"] { background: var(--here); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .kind .count { color: var(--faint); font-family: var(--mono); font-size: var(--tiny); }
 .kind .check-sign { transform: none; }
 .family .count { color: var(--faint); font-family: var(--mono); font-size: var(--tiny); }
@@ -314,24 +317,19 @@ button.model-pick:hover { background: var(--hover); }
 .file-quant code { padding: 0; border: 0; background: none; color: var(--link); font: 500 11.5px var(--mono); }
 .file-said { overflow-wrap: anywhere; }
 .file-more { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.file-more .path { color: var(--second); overflow-wrap: anywhere; }
-.file-more .make { margin: 0; padding: 6px 9px; border-radius: 6px; background: var(--well); color: var(--second); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .parts-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .part { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--card); color: var(--text); font: inherit; font-size: var(--small); cursor: pointer; }
 .part b { font-weight: 500; }
 .part:hover { background: var(--hover); }
 .part[aria-pressed="true"] { background: var(--here); }
 .check-sign.none { border: 1.5px solid var(--faint); }
-.model-job { display: flex; flex-direction: column; gap: 6px; }
-.bar.big { height: 10px; border-radius: 5px; }
-.model-foot { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
 
 /* The log's last lines, and the settings for other programs, folded under their heading until opened. Folded, a card is
    its one line: no gap for the part that is not shown, which left 10 pixels more under the line than over it. */
 .screen details.card:not([open]) { gap: 0; }
-.log-card > summary, .connect-card > summary, .own-card > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.log-card > summary h2::before, .connect-card > summary h2::before, .own-card > summary h2::before { content: "›"; display: inline-block; margin-right: 6px; transition: transform 0.15s; }
-.log-card[open] > summary h2::before, .connect-card[open] > summary h2::before, .own-card[open] > summary h2::before { transform: rotate(90deg); }
+.log-card > summary, .connect-card > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.log-card > summary h2::before, .connect-card > summary h2::before { content: "›"; display: inline-block; margin-right: 6px; transition: transform 0.15s; }
+.log-card[open] > summary h2::before, .connect-card[open] > summary h2::before { transform: rotate(90deg); }
 
 /* The settings for other programs (screens/connect.js): the addresses with a copy of each, a program's choice, what goes
    where, and the texts to paste as the chat shows code. */
@@ -363,7 +361,6 @@ button.model-pick:hover { background: var(--hover); }
 .update-progress.ready { flex-direction: row; align-items: center; gap: 12px; }
 .update-words { color: var(--text); font-size: var(--small); }
 .update-words.bad { color: var(--bad); }
-.update-words .path { font-size: var(--tiny); }
 .update-bar { height: 6px; border-radius: 3px; background: var(--edge); overflow: hidden; }
 .update-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.25s; }
 .update-bar.busy > span { width: 30%; animation: sweep 1.2s ease-in-out infinite; }

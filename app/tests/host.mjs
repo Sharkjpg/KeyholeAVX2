@@ -16,7 +16,7 @@ import { APP, KEYHOLE, WINDOWS, engineExe } from "../common.mjs";
 import { decide } from "../host/allow.mjs";
 import { chats as chatFiles, titled } from "../host/chats.mjs";
 import { shed } from "../host/engine-link.mjs";
-import { ceiling, instructions, settingsFolders, told as toldWith, wide } from "../host/folder.mjs";
+import { ceiling, firstFolder, instructions, registry, settingsFolders, told as toldWith, wide } from "../host/folder.mjs";
 import { jobs } from "../host/jobs.mjs";
 import { probed } from "../host/preview.mjs";
 import { start } from "../host/start.mjs";
@@ -475,6 +475,13 @@ try {
     for (const dir of settingsFolders().folders) assert.strictEqual(wide(path.join(dir, "Some", "Program")), settings, dir); // this PC's, Keyhole's DATA among them
     assert.ok(settingsFolders().folders.length >= 3);
     assert.strictEqual(wide(path.join(os.tmpdir(), "project")), "");
+    // The folder of the first start: in Documents, or where that takes none (here a file stands in its place) the next.
+    const [blockedAt, nextAt] = [path.join(root, "note.txt", "Keyhole"), path.join(home, "first", "Keyhole")];
+    assert.deepStrictEqual([firstFolder([blockedAt, nextAt]), fs.statSync(nextAt).isDirectory()], [nextAt, true]);
+    assert.throws(() => firstFolder([blockedAt]), /note\.txt/);
+    // A text of Windows' registry, where the Documents folder's place is, comes with its letters beyond ASCII: a keyboard's name
+    // that every Windows 11 has.
+    if (WINDOWS) assert.ok(["French (Standard, BÉPO)", ""].includes(registry("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\0002040c", "Layout Text")), "the registry's letters");
     // A settings folder by its short name (RUNNER~1 is runneradmin, where the drive makes short names), and a folder not
     // made yet inside it: still where programs keep their settings.
     {
@@ -680,6 +687,12 @@ try {
         ["error", true, `wrote 7 characters: ${path.join("made", "scaffold.md")} now holds 7 characters in 1 lines (the file was made or read in this conversation: it is written anew)`,
             "wrote 5 characters: spaced.txt now holds 5 characters in 1 lines (the file was made or read in this conversation: it is written anew)"]);
     assert.deepStrictEqual([fs.readFileSync("spaced.txt", "utf8"), fs.readFileSync("made/scaffold.md", "utf8")], ["mine\n", "# Mine\n"]);
+    // A file that is gone since the model wrote it (here by a command of its own) is no file that someone has changed: a
+    // replace was refused until the model had read it, and there was nothing to read.
+    const writes = mode => ({ blocks: [{ name: "Write", input: { file_path: "made/gone.md", mode, content: `${mode}d\n` } }] });
+    fake.script.push(writes("create"), { blocks: [{ name: "Bash", input: { command: "rm made/gone.md" } }] }, writes("replace"), { blocks: [{ text: "written anew" }] });
+    items = (await p.turn("write it, remove it, write it again", ["once"])).filter(i => i.t === "tool");
+    assert.deepStrictEqual([items.map(i => i.state), fs.readFileSync("made/gone.md", "utf8")], [["done", "done", "done"], "replaced\n"], items.at(-1).result);
     // Calls of a reply that only read and that nobody is asked about run together, and their results stand in the calls'
     // order; a call that writes keeps its place. Three fetches from a server that answers after 300 ms are with it at
     // once; the write after them starts when they have ended, and the fetch after it comes last.
@@ -755,6 +768,19 @@ try {
     await p.until(s => !s.busy, "the stop");
     assert.ok(Date.now() - t0 < 8000 && /\[stopped by the user\]/.test(p.items().at(-2).result), "the command was killed");
     assert.deepStrictEqual(fake.script.splice(0).length, 1); // the reply after the command was never asked for
+    // A stop while the host looks which servers of this PC are the folder's own (Windows' list takes up to a second), before it
+    // asks about one that is not: no question comes after it, which no second stop ended.
+    {
+        let looking = () => {};
+        const looks = new Promise(resolve => (looking = resolve)), other = await begin({ chats: path.join(home, "stopped", "chats"), listening: { servers: async () => { looking(); await sleep(500); return []; }, told: async () => "", begin() {}, open: async () => [] } }), q = await page(other);
+        fake.script.push({ blocks: [{ name: "Show", input: { url: "http://localhost:8123/" } }] });
+        await q.post("/api/send", { text: "show it" });
+        await looks;
+        await q.post("/api/stop");
+        await q.until(s => !s.busy, "the stop");
+        assert.deepStrictEqual(q.items().slice(1).map(i => [i.state, i.result ?? i.text]), [["denied", "stopped by the user before it ran"], [undefined, "Stopped."]]);
+        q.close();
+    }
 
     // 8b. Background commands (jobs.mjs): asked for as every command is, then started, the call answering at once with the
     // job's number and its output's file, which is outside the working folder and which Read reads unasked. A job's end
@@ -910,13 +936,44 @@ try {
     fake.script.push({ blocks: [{ name: "Write", input: { file_path: "made/gone.txt", content: "gone\n" } }] }, { blocks: [{ text: "written" }] });
     const untold = (await p.turn("one more file")).find(i => i.name === "Write");
     assert.deepStrictEqual(await p.post("/api/undo", { id: untold.id }), { status: 200 });
+    // So does a background command of it that still runs: its row, which held its Stop, is gone.
+    background("sleep 4; echo late > outlived.txt", { blocks: [{ text: "it runs" }] });
+    startedBy((await p.turn("and a job"))[1].result);
     await p.post("/api/delete", { id: old });
+    atTheEnd(6000, () => assert.strictEqual(fs.existsSync(path.join(root, "outlived.txt")), false, "a background job outlived its conversation"));
     await p.until(s => s.chats.length === 1 && s.chat.id !== old, "the deletion");
     assert.deepStrictEqual(fs.readdirSync(chats).length, 1);
     fake.script.push({ blocks: [{ text: "fresh" }] });
     await p.turn("a new start");
     assert.deepStrictEqual(fake.seen.at(-1).messages, [{ role: "user", content: [{ type: "text", text: "a new start" }] }]);
 
+    // 9a. The system text names the day a conversation began on for as long as it goes on. On a later day, in the same host or
+    // opened again in the next, its prompt begins as it did, which is as far as the engine goes on from what it holds or keeps
+    // of it, and the day is told once, before the person's words. A new conversation has the day it begins on.
+    {
+        const real = Date.prototype.toLocaleDateString, last = () => { const { system, messages } = fake.seen.at(-1); return [/Today is (\S+)\.$/.exec(system)[1], messages.at(-1).content.map(b => b.text)]; };
+        let day = "2027-03-01", other = null, q = null;
+        Date.prototype.toLocaleDateString = function (...how) { return how[0] === "sv" ? day : real.apply(this, how); };
+        const anew = async () => { q?.close(); other?.quit(); await other?.ended; q = await page(other = await begin({ chats: path.join(home, "days", "chats") })); };
+        const say = async text => { fake.script.push({ blocks: [{ text: "so" }] }); await q.turn(text); return last(); };
+        try {
+            await anew();
+            const first = [await say("one"), q.state.chat.id, JSON.stringify(fake.seen.at(-1).messages)];
+            day = "2027-03-02";
+            assert.deepStrictEqual([first[0], await say("two"), await say("three")], [["2027-03-01", ["one"]], ["2027-03-01", ["[The day has changed: today is 2027-03-02.]", "two"]], ["2027-03-01", ["three"]]]);
+            await q.post("/api/new");
+            await q.until(s => s.chat.id !== first[1], "a new conversation");
+            assert.deepStrictEqual(await say("four"), ["2027-03-02", ["four"]]);
+            day = "2027-03-05";
+            await anew();
+            await q.post("/api/open", { id: first[1] });
+            await q.until(s => s.chat.id === first[1], "the first conversation, in the next host");
+            assert.deepStrictEqual([await say("five"), JSON.stringify(fake.seen.at(-1).messages).startsWith(first[2].slice(0, -1))], [["2027-03-01", ["[The day has changed: today is 2027-03-05.]", "five"]], true]);
+        } finally {
+            Date.prototype.toLocaleDateString = real;
+            q?.close();
+        }
+    }
     // 9b. A save that fails at a turn's end (a full drive, the file held by an antivirus or a backup program; here a folder
     // where its file goes): the turn ends, the page is told once, and the next message, Stop and New conversation work;
     // the next save writes it whole. A conversation's file that is not in the host's form (damaged, or written by hand) is
@@ -935,6 +992,13 @@ try {
     fake.script.push({ blocks: [{ text: "still not" }] });
     await p.turn("again");
     assert.deepStrictEqual([unsaved(), await p.post("/api/stop")], [1, { status: 200 }]); // told once
+    // Another conversation shown meanwhile, and this one opened again: whole, as it is in memory, and not as its file has it.
+    const { id: heldId, items: { length: heldItems } } = p.state.chat;
+    await p.post("/api/new");
+    await p.until(s => s.chat.id !== heldId, "another conversation");
+    await p.post("/api/open", { id: heldId });
+    await p.until(s => s.chat.id === heldId, "the one not saved, opened again");
+    assert.strictEqual(p.items().length, heldItems);
     fs.rmdirSync(blocked);
     fake.script.push({ blocks: [{ text: "kept" }] });
     await p.turn("and now");
@@ -1241,6 +1305,15 @@ try {
         const titled = file => { const t = performance.now(); JSON.parse(fs.readFileSync(file, "utf8")); return performance.now() - t; };
         console.log(`a conversation of 31 pictures of 260 KB: as one file ${mb(one)} MB, written in ${whole.toFixed(0)} ms at every step and read in ${titled(one).toFixed(0)} ms at the app's start; `
             + `now ${(fs.statSync(now).size / 1e3).toFixed(0)} KB, written in ${later.toFixed(1)} ms (${first.toFixed(0)} ms the first time, with its pictures' files) and read in ${titled(now).toFixed(1)} ms`);
+        // A drive that is full in the middle of a picture leaves no half of it that a later save takes for the whole.
+        const shot = { type: "base64", media_type: "image/png", data: crypto.randomBytes(9000).toString("base64") }, cut = { ...big, id: "bigchat2-00000002", items: [{ t: "user", text: "see", pictures: [shot] }], messages: [] }, write = fs.writeFileSync;
+        const full = chatFiles({ opts: { chats: path.join(home, "chats-big") }, chat: cut, chats: [], log() {} }, { listed() {}, note() {} });
+        fs.writeFileSync = (to, bytes, ...how) => { if (!String(to).includes(cut.id + ".pictures")) return write(to, bytes, ...how); write(to, bytes.subarray(0, 4096)); throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); };
+        let saved;
+        try { saved = full.save(); } finally { fs.writeFileSync = write; }
+        full.again(true); // as the host does by itself every 5 s, and as it ends
+        const kept = full.load(cut.id);
+        assert.deepStrictEqual([saved, kept !== cut, kept.items[0].pictures[0].data === shot.data], [false, true, true]);
     }
     // The turn's figures from the engine's log while it works: the "now" lines of the request in flight, found by the id
     // its stream carries, and no other request's. While the engine reads the prompt, how many tokens it reads; once
@@ -1520,6 +1593,13 @@ try {
         let quitGone = false;
         for (let i = 0; i < 50 && !quitGone; i++) { quitGone = await fetch(`http://127.0.0.1:${last}/`).then(() => false, () => true); if (!quitGone) await new Promise(resolve => setTimeout(resolve, 100)); }
         assert.ok(quitGone, "the dev server still answers after the host's quit");
+        // The working folder's own servers (servers.mjs): one whose command line names it, but in a folder too wide to be one
+        // project's, where the person's own programs do (a notebook's, installed under the home folder); and one started from
+        // the pane, but for another folder that the tools worked in before.
+        const { serversOf } = await import("../host/servers.mjs"), started = [{ port: 4000, pid: 3, root, dir: "", command: "npm run dev" }];
+        const listening = { servers: async () => [{ port: 5173, pid: 1, name: "node.exe", cmd: `node ${path.join(root, "node_modules", "vite.js")}`, url: "" }, { port: 8888, pid: 2, name: "python.exe", cmd: `${path.join(home, "Programs", "python.exe")} -m jupyter`, url: "" }] };
+        const ownIn = async (dir, wide, dev = []) => (await serversOf({ root: dir, allowed: { wide }, env: { listening }, dev: { list: () => dev } })).filter(s => s.mine).map(s => s.port);
+        assert.deepStrictEqual([await ownIn(root, "", started), await ownIn(home, "it is your home folder"), await ownIn(outside, "", started)], [[4000, 5173], [], []]);
     }
 
     // 12. The file writer of code-tools.mjs as code-mcp.json starts it for Claude Code: from another working folder, its
@@ -1548,6 +1628,14 @@ try {
     s.close();
     const gone = Promise.race([windowed.ended.then(() => "quit"), sleep(9000).then(() => "still there")]);
     atTheEnd(0, async () => assert.strictEqual(await gone, "quit"));
+    // At the engine's port another program answers, with a page: the host comes up all the same and waits for the engine.
+    {
+        const web = http.createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end("<h1>It works!</h1>"));
+        await new Promise(resolve => web.listen(0, "127.0.0.1", resolve));
+        const waits = await begin({ engine: `http://127.0.0.1:${web.address().port}` }), q = await new Promise(done => listen(waits.url, waits.token, e => e.type === "state" && done(e)).catch(() => {}));
+        assert.deepStrictEqual([q.status.ready, q.status.state], [false, "Waiting for the engine"]);
+        web.close();
+    }
     // A host without a window stays until it is told to go (a scripted client's way to end it).
     const told = await begin();
     assert.strictEqual(await Promise.race([told.ended.then(() => "quit"), sleep(600).then(() => "still there")]), "still there");
@@ -1565,6 +1653,16 @@ try {
         { t: "ol", start: 3, items: [[{ t: "p", inl: ["third"] }], [{ t: "p", inl: ["fourth"] }]] }, { t: "code", lang: "js", text: "const a = 1;" },
         { t: "quote", blocks: [{ t: "p", inl: ["quoted"] }] }, { t: "table", head: [["a"], ["b"]], rows: [[["1"], ["2"]]] }, { t: "hr" }, { t: "p", inl: ["end"] }]);
     assert.deepStrictEqual(parse("so:\n```py\nprint(1)\nstill being writ"), [{ t: "p", inl: ["so:"] }, { t: "code", lang: "py", text: "print(1)\nstill being writ" }]); // a fence not closed yet
+    // A program in a step, with two blank lines between its functions: all of it is the step's, and the next step is one. A table right
+    // behind a sentence. Three backticks round a few words in one line are no fence. Before, what stood behind each of them was read wrong.
+    assert.deepStrictEqual(parse("1. Make it:\n\n   ```py\n   def a():\n       pass\n\n\n   def b():\n       pass\n   ```\n2. Run it."), [{ t: "ol", start: 1, items: [
+        [{ t: "p", inl: ["Make it:"] }, { t: "code", lang: "py", text: "def a():\n    pass\n\n\ndef b():\n    pass" }], [{ t: "p", inl: ["Run it."] }]] }]);
+    assert.deepStrictEqual(parse("The files:\n| a | b |\n|---|---|\n| 1 | 2 |"), [{ t: "p", inl: ["The files:"] }, { t: "table", head: [["a"], ["b"]], rows: [[["1"], ["2"]]] }]);
+    assert.deepStrictEqual(parse("```npm test```\n\nThen *look*."), [{ t: "p", inl: [{ t: "code", text: "npm test" }] }, { t: "p", inl: ["Then ", { t: "i", inl: ["look"] }, "."] }]);
+    // An address keeps the brackets that close in it. A line separator of Unicode's in a heading ends no line; it threw, and the page drew no more.
+    const wiki = "https://h.example/wiki/Keyhole_(lock)";
+    assert.deepStrictEqual(inline(`[it](${wiki}), ${wiki} (${wiki}) (https://h.example/a)`), [{ t: "a", href: wiki, inl: ["it"] }, ", ", { t: "a", href: wiki, inl: [wiki] }, " (", { t: "a", href: wiki, inl: [wiki] }, ") (", { t: "a", href: "https://h.example/a", inl: ["https://h.example/a"] }, ")"]);
+    assert.deepStrictEqual(parse("# One" + String.fromCharCode(0x2028) + "two"), [{ t: "h", n: 1, inl: ["One" + String.fromCharCode(0x2028) + "two"] }]);
     assert.deepStrictEqual(visible("echo hi" + String.fromCharCode(0x202e) + "; rm -rf ~\t" + String.fromCharCode(7, 0x200b) + "x\n"), ["echo hi", { odd: "U+202E" }, "; rm -rf ~\t", { odd: "U+0007" }, { odd: "U+200B" }, "x\n"]);
     // Blank-looking spaces that do not collapse, and characters beyond the first 65,536 drawn as nothing (a tag character,
     // a variation selector of the supplement), each read whole; an emoji of that range and the plain space are left alone.
@@ -1589,12 +1687,14 @@ try {
     assert.deepStrictEqual(coloured("<!-- c --><a href=\"x\">t</a><br/>", "html"), ["c <!-- c -->", "k <a", "s \"x\"", "k >", "k </a", "k >", "k <br", "k />"]);
     assert.deepStrictEqual(coloured("@media (min-width: 40rem) { a { color: #fff !important; } } /* c */", "css"), ["k @media", "n 40rem", "k !important", "c /* c */"]);
     assert.deepStrictEqual([coloured("x = 1 # y", "src/page.py"), coloured("x = 1 # y", "cobol"), coloured("x = 1 # y", "")], [["n 1", "c # y"], [], []]); // by a file's ending; a language not known stays plain
+    assert.deepStrictEqual(["constructor", "__proto__"].map(lang => coloured("function Object { n }", lang)), [[], []]); // also one named as every object's own parts are
     // A call's arguments while they are still being written: the page shows a file's content as it comes. The text may
     // end anywhere, also inside a string or one of its escapes (`back` is a backslash).
     const back = String.fromCharCode(92), unfinished = `{"file_path": "src/app.js", "mode": "create", "content": "line 1${back}nline ${back}"2${back}" caf${back}u00e9${back}`;
     assert.deepStrictEqual(partial(unfinished), { file_path: "src/app.js", mode: "create", content: "line 1\nline \"2\" caf" + String.fromCharCode(0xe9) });
     assert.deepStrictEqual([partial(""), partial("{"), partial('{"comm'), partial('{"command": "ec'), partial(`{"content": "x${back}u00`), partial('{"a": {"b": 1}}')], [{}, {}, {}, { command: "ec" }, { content: "x" }, {}]);
     assert.deepStrictEqual(partial('{"file_path": "x", "replace_all": true, "limit": 12, "old_string": "a'), { file_path: "x", replace_all: true, limit: 12, old_string: "a" });
+    assert.deepStrictEqual(partial('{"path": "x", "mode": 0644}'), { path: "x", mode: 0 }); // no number of JSON's: read as far as it is one
     for (const whole of [{ file_path: "a b.txt", content: "tab\there, quote \" and \\ and é\n" }, { command: "echo 'x'", timeout: 30 }]) assert.deepStrictEqual(partial(JSON.stringify(whole)), whole); // and when it is whole
 
     for (const [at, look] of looks) { await sleep(at - Date.now()); await look(); }

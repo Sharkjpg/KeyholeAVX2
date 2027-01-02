@@ -1,10 +1,10 @@
 // One item of the conversation as a node: what the person said, what the model wrote, its thinking, a note, or a
 // call of a tool with what it did. A call is a row (what, about what, how it went) that folds out.
 import { keyOf, previewOf, relative } from "../pane/paths.js";
-import { difference, partial } from "../text.js";
+import { difference, partial, textOf } from "../text.js";
 import { coloured, prose } from "./blocks.js";
 import { copyButton } from "./copy.js";
-import { el, exact, fill, lasting, number } from "./dom.js";
+import { el, exact, fill, lasting, marked, number, put } from "./dom.js";
 import { page, post, redraw } from "./page.js";
 import { question } from "./question.js";
 import { ended, stamp } from "./stamp.js";
@@ -47,6 +47,16 @@ export const jobWords = job => {
     const s = `${Math.round((job.state === "running" ? Date.now() - job.since : job.ms ?? 0) / 1000)} s`;
     return { running: `running ${s}`, ended: `exit ${job.code ?? "?"} · ${s}`, stopped: `stopped · ${s}`, gone: "ended with the app" }[job.state] ?? job.state;
 };
+/** A background job's row while it runs, told how the job stands now, twice a second while it writes: its last lines and its
+ *  seconds change in place. Made again each time, its Stop was another button between a press and its release, one press in
+ *  four or five was lost, and the keyboard's focus with each. Gives whether that was all there was to change. */
+export function ran(node, item) {
+    const tail = node.querySelector(".live-tail");
+    if (item.job.state !== "running" || !tail || !node.matches(".job-live")) return false;
+    put(tail, item.job.tail || "No output yet.");
+    put(node.querySelector(".went"), jobWords(item.job));
+    return true;
+}
 const jobKind = job => (job.state === "running" ? "running" : job.state === "ended" ? (job.code === 0 ? "done" : "error") : "stopped");
 function outcome(item) {
     const result = item.result ?? "";
@@ -79,17 +89,17 @@ export function writing(node, item) {
     if (!node.querySelector(".open-file")) { const open = opener(item); if (open) node.querySelector("summary").append(open); }
     if (!pre || words === undefined) return;
     const end = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 3;
-    pre.firstChild.replaceChildren(...coloured(words, item.name === "Bash" ? "sh" : a.file_path ?? a.path));
+    pre.firstChild.replaceChildren(...coloured(textOf(words), item.name === "Bash" ? "sh" : a.file_path ?? a.path));
     if (end) pre.scrollTop = pre.scrollHeight;
 }
 
 /** A note on making room: the engine's shed, or the host's summary. Making room takes a minute or more, and nothing
  *  else happens meanwhile: the note says that the task goes on afterwards and about how long each of its two parts
  *  takes. The engine writes at about the speed of its last reply (35 tokens a second if none is known) and reads again
- *  at about 120. */
+ *  at the speed of all it has read since it was started (120 while it has read nothing yet). */
 function room(item, n) {
-    const took = ms => `${Math.round(ms / 1000)} s`;
-    const writes = parseFloat(page.state.status.speed) || 35, again = tokens => lasting(Math.max(0, tokens) / 120), busy = item.state !== "done";
+    const took = ms => `${Math.round(ms / 1000)} s`, { rate, read } = page.state.status.counts ?? {};
+    const writes = rate || 35, again = tokens => lasting(Math.max(0, tokens) / (read || 120)), busy = item.state !== "done";
     if (item.kind === "shed") {
         const became = `${number(item.from)} tokens became ${number(item.to)}`, steps = `${number(item.steps)} older step${item.steps === 1 ? "" : "s"}`;
         return fold(n, "note compact shed" + (busy ? " busy" : ""), busy,
@@ -140,8 +150,8 @@ function call(item, n) {
     const a = item.input ?? {}, asking = item.state === "asking", body = [];
     if (item.state === "running" && !running.has(item.id)) running.set(item.id, Date.now());
     const lines = (diff, numbered) => el("div", { class: "diff" }, difference(diff).map(([mark, line, text]) =>
-        el("div", { class: mark === "+" ? "add" : mark === "-" ? "del" : "" }, el("span", { class: "gutter" }, mark + (numbered ? line : "")), el("span", {}, text))));
-    const written = () => item.name === "Write" && a.content && el("pre", { class: "out" }, coloured(a.content, a.file_path ?? a.path));
+        el("div", { class: mark === "+" ? "add" : mark === "-" ? "del" : "" }, el("span", { class: "gutter" }, mark + (numbered ? line : "")), el("span", {}, marked(text))))); // code: what cannot be seen in it is shown, as in a write's
+    const written = () => item.name === "Write" && a.content && el("pre", { class: "out" }, coloured(textOf(a.content), a.file_path ?? a.path));
     if (item.state === "writing") body.push(["Write", "Edit", "Bash"].includes(item.name) && el("pre", { class: "live" }, el("code")));
     else if (asking) body.push(question(item), item.ask.kind === "write" && (item.name === "Edit" ? lines({ line: 1, old: String(a.old_string ?? ""), new: String(a.new_string ?? "") }, false) : written())); // with what this call would write
     else {
@@ -181,8 +191,16 @@ function call(item, n) {
     return node;
 }
 
-/** One item of the conversation as a node; the last one of a turn that has ended with the line of its end under it. */
-export const render = (item, n) => withEnd(drawn(item, n), item, n);
+/** One item of the conversation as a node; the last one of a turn that has ended with the line of its end under it. One that
+ *  cannot be drawn stands as it was written, and the console says why: those around it and after it are drawn all the same. */
+export function render(item, n) {
+    let node;
+    try { node = drawn(item, n); } catch (error) {
+        console.error(error);
+        node = el("pre", { class: "out" }, item.text ?? item.result ?? JSON.stringify(item.input ?? item.json ?? "", null, 2));
+    }
+    return withEnd(node, item, n);
+}
 /** A node with the line of its turn's end under it, where its item (the `n`th) has one; with a copy of the turn's replies. */
 export const withEnd = (node, item, n) => (item.end ? el("div", { class: "turn-last" }, node, ended(item.end, said(n) && copyButton({ cls: "msg-copy", label: "Copy the reply", text: () => said(n) }))) : node);
 /** What the model wrote in the turn that ends with the `n`th item, as it wrote it (Markdown): its replies' texts, a blank

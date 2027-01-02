@@ -39,6 +39,7 @@ import { where } from "./bench/where.mjs";
 import { blocksIn, verdictWhole, whereWhole } from "./bench/whole.mjs";
 import { beginOf, fit, ramVars, sparing } from "./fit.mjs";
 import { tilde } from "./logs.mjs";
+import { me, scrub } from "./tune/run.mjs";
 import { shapesOf } from "./tune/shapes.mjs";
 import { STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
@@ -143,7 +144,7 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
  *  no reference and which the report says do not compare with the table's; never its path; `like`: the catalog's word that it goes by. `headless`: NemoChonk-Nano's reply was
  *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so; or Muse Glimmer's without its draft model. `fast`: measured with
  *  Faster reading, which the title and the text say; `bits`: what it rounds to, and `short`: the reply was written in 16 bits too; `unborne`: why the engine ended with it on, where
- *  the measurement went without it for that. */
+ *  the measurement went without it for that. `[a path]` stands for any that the engine's words (a tune file that does not read) or a switch's value has. */
 export function report({ word, like = word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false, bits = 16, short: writes = false, unborne = "" }) {
     const start = STARTS.find(s => s.word === word), ref = own ? null : referenceOf(word, fast), file = own ?? start?.file.id ?? word, { experts, nemo, blocks } = testOf(like);
     const short = own ? `${own} (own file)` : file.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ").replace(/^Muse-Glimmer-1\.5-30B-/, "Muse Glimmer 1.5 ");
@@ -171,7 +172,7 @@ export function report({ word, like = word, got, pc, ram = null, extra = [], why
         `- The reference PC: ${REFERENCE.pc}${ref ? `, Keyhole ${ref.version}${ref.reads && ref.reads !== ref.version ? `, its reads ${ref.reads}` : ""}` : ""} (docs/benchmarks.md)${fast && ref && !ref.reads ? ", without Faster reading" : ""}`,
         ...(why.length ? ["", "**Where the time goes**, from the same runs:", "", ...why.map(line => `- ${line}`)] : []),
     ].join("\n");
-    return { title, text };
+    return { title, text: scrub(text, me()) };
 }
 
 /** The VRAM other programs hold now, in bytes: what every program holds of the GPU, less what this process holds, from one
@@ -238,7 +239,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
         const files = measurable(folder(), owns()).map(f => ({ ...f, ...(asks(f.word) && { fast: true }) })), parts = pc(), entries = results.all();
         return { files, last: Object.fromEntries(files.map(f => [f.word, newest(entries, f.word, testFor(f.word), e => shows(e, !!f.fast))]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
             cards: Object.fromEntries(files.map(f => [f.word, cardsOf(f.word, parts, !!f.fast)])),
-            job: job && (({ abort, before, ...told }) => ({ ...told, before: before && { at: before.at, got: before.got }, lastTime: lastTime(job) }))(job) };
+            job: job && (({ abort, before, failed, ...told }) => ({ ...told, before: before && { at: before.at, got: before.got }, lastTime: lastTime(job) }))(job) };
     };
 
     /** Begins a measurement of `word`: refused while one is under way, while the engine serves, or where its files are

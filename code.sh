@@ -86,7 +86,8 @@ if [ -z "$served" ]; then
     [ $# -gt 0 ] && shift # the --
     for ((i = 0; i + 1 < ${#serve[@]}; i++)); do [ "${serve[i]}" = --ctx ] && ctx=${serve[i + 1]}; done # the context the flags name
 else
-    said=$(curl -sf -m 3 http://127.0.0.1:$port/v1/models)
+    # Asked by Node.js, which the app names: a Linux desktop may have no curl.
+    said=$("$KEYHOLE_NODE" -e 'fetch(process.argv[1], { signal: AbortSignal.timeout(3000) }).then(r => r.text()).then(text => console.log(text), () => {})' "http://127.0.0.1:$port/v1/models")
     ctx=$(printf '%s' "$said" | grep -o '"context": *[0-9]*' | head -n 1 | grep -o '[0-9]*$') # digits only: it goes into $((ctx / 4))
     if [ -z "$ctx" ]; then
         echo "No engine answers on port $port: start it in the Keyhole app first." >&2

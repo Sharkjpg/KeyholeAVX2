@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FILES } from "../../models/catalog.mjs";
 
-export async function statuses({ home, run, whole, until, lines, port, folder, fake, IQ4 }) {
+export async function statuses({ home, run, whole, until, lines, port, folder, sparse, fake, IQ4 }) {
     const base = path.join(home, "results", "cache"), lock = path.join(base, "rig.lock"), url = `http://127.0.0.1:${port}/v1`;
     const json = async () => { const [code, out, err] = await whole(["status", "--json"]); assert.deepEqual([code, err], [0, ""]); return JSON.parse(out); };
     // Nothing runs: no error, of a stop neither.
@@ -57,6 +57,13 @@ export async function statuses({ home, run, whole, until, lines, port, folder, f
     held("serve");
     assert.deepEqual(await whole(["stop"]), [1, "", "an engine runs that keyhole-cli serve did not start: stop it where it was started\n"]);
     fs.rmSync(lock, { recursive: true });
+    // A lock that an engine's holder left as it ended with the PC's power: no engine runs, and a pull goes by that too, which makes the head's 4-bit copy (the scripted engine's is not the file).
+    sparse(folder, { "Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf": 2006805984, "Qwen4-35B-A3B-GGUF/mmproj-F16.gguf": 899283200 });
+    held("serve (process 999999999, began 1)");
+    fs.utimesSync(lock, new Date(Date.now() - 13 * 60000), new Date(Date.now() - 13 * 60000));
+    assert.equal((await whole(["status"]))[1], "No engine runs. keyhole-cli serve starts one.\n");
+    const [pulled, , made] = await whole(["pull", IQ4], { FAKE_MAKE_MS: "100" });
+    assert.ok(pulled === 0 && /^mtp-Qwen4-35B-A3B-Q4_0 was not made, .*: the file made is not the bytes expected/m.test(made) && !fs.existsSync(lock), made);
     // An engine that holds no rig here (another folder's, one started by hand) is found at the port a start would take; and a
     // download by another of Keyhole's programs, by the lock of its part.
     const loose = spawn(process.execPath, [fake, "serve", `${IQ4}.gguf`, "warm", "--port", String(port), "--ctx", "4096"], { env: { ...process.env, FAKE_LOAD_MS: "0", FAKE_SEEN: "" }, stdio: "ignore", windowsHide: true });

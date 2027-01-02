@@ -31,7 +31,13 @@ function written(chat, dir) {
         if (name === undefined) {
             const bytes = Buffer.from(value.data, "base64");
             name = bytes.length && bytes.toString("base64") === value.data ? crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 40) + (ENDINGS[value.media_type] ?? ".bin") : "";
-            if (name && !fs.existsSync(path.join(dir, name))) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, name), bytes); }
+            if (name && !fs.existsSync(path.join(dir, name))) {
+                // Under another name first, as the conversation's file: of one cut short by a full drive the half stood under the
+                // picture's name, and every later save took it for the whole.
+                fs.mkdirSync(dir, { recursive: true });
+                fs.writeFileSync(path.join(dir, name + ".part"), bytes);
+                fs.renameSync(path.join(dir, name + ".part"), path.join(dir, name));
+            }
             filed.set(value, name);
         }
         if (!name) return value;
@@ -97,38 +103,51 @@ export function kept(dir) {
 export function chats(h, tell) {
     const place = id => { if (!ID.test(id)) throw fail(400, "no such conversation"); return path.join(h.opts.chats, id + ".json"); };
     const picturesOf = id => place(id).replace(/\.json$/, ".pictures");
+    // The conversations whose last write failed, by their ids: each whole, as it is in memory, also once another one is shown.
+    // Read from its file then, one had lost what was said since the file was written.
+    const unsaved = new Map();
+    let tried = 0; // when they were written again last
+    /** Writes the conversation `chat`; what kept it from that is thrown. Gives its file's text. */
+    function write(chat) {
+        const text = written(chat, picturesOf(chat.id));
+        fs.mkdirSync(h.opts.chats, { recursive: true });
+        fs.writeFileSync(place(chat.id) + ".part", text);
+        fs.renameSync(place(chat.id) + ".part", place(chat.id));
+        unsaved.delete(chat.id);
+        return text;
+    }
     /** Writes the conversation at hand, unless nothing is in it yet. A write that fails (a full drive, the file held by an
      *  antivirus or a backup program) is the page's note, once until a write succeeds again, and the log's line: the
-     *  conversation stays whole in memory and is written again at its next change, and the turn that saves it goes on and
-     *  ends as it would. Gives whether it was written. `less`: something was taken out of it (message.mjs): pictures it no
-     *  longer names leave its folder. */
-    let unsaved = "";
+     *  conversation stays whole in memory and is written again at its next change or by `again`, and the turn that saves it
+     *  goes on and ends as it would. Gives whether it was written. `less`: something was taken out of it (message.mjs):
+     *  pictures it no longer names leave its folder. */
     function save(less = false) {
         const chat = h.chat, dir = picturesOf(chat.id);
-        let text;
+        let text = null;
         if (!chat.items.length) return true;
-        try {
-            chat.updated = Date.now();
-            fs.mkdirSync(h.opts.chats, { recursive: true });
-            fs.writeFileSync(place(chat.id) + ".part", (text = written(chat, dir)));
-            fs.renameSync(place(chat.id) + ".part", place(chat.id));
-        } catch (e) {
+        chat.updated = Date.now();
+        try { text = write(chat); } catch (e) {
             h.log(`chats: a conversation could not be saved (${e.code ?? e.name ?? "error"})`);
-            if (unsaved !== chat.id) {
-                unsaved = chat.id;
+            if (!unsaved.has(chat.id)) {
+                unsaved.set(chat.id, chat);
                 tell.note("error", `This conversation could not be saved: ${e.message}. It is kept while Keyhole is open and saved again with its next change.`);
             }
-            return false;
         }
-        if (unsaved === chat.id) unsaved = "";
-        if (less) try { for (const name of fs.readdirSync(dir)) if (!text.includes(name)) fs.rmSync(path.join(dir, name)); } catch {} // no pictures, or one a program holds
+        if (less && text) try { for (const name of fs.readdirSync(dir)) if (!text.includes(name)) fs.rmSync(path.join(dir, name)); } catch {} // no pictures, or one a program holds
         h.chats = [brief(chat), ...h.chats.filter(c => c.id !== chat.id)];
         tell.listed();
-        return true;
+        return text !== null;
+    }
+    /** Writes again what could not be written, every 5 s at most (start.mjs, `tick`), or `now`, as the host ends. */
+    function again(now = false) {
+        if (!unsaved.size || (!now && Date.now() - tried < 5000)) return;
+        tried = Date.now();
+        for (const chat of [...unsaved.values()]) try { write(chat); } catch {}
     }
     /** A kept conversation, read. One whose file is not in the host's form is refused and left as it is. A call that was
      *  waiting or running when the host ended was not finished. */
     function load(id) {
+        if (unsaved.has(String(id))) return unsaved.get(String(id));
         let loaded;
         try { loaded = JSON.parse(fs.readFileSync(place(String(id)), "utf8")); } catch (e) {
             if (e.status) throw e;
@@ -155,6 +174,8 @@ export function chats(h, tell) {
      *  Its pictures stay the names its file holds. */
     function change(id, fn) {
         if (id === h.chat.id) return;
+        const held = unsaved.get(id);
+        if (held) return fn(held.items);
         try {
             const kept = JSON.parse(fs.readFileSync(place(id), "utf8"));
             fn(kept.items);
@@ -164,11 +185,12 @@ export function chats(h, tell) {
     }
     function remove(id) {
         fs.rmSync(place(String(id)), { force: true });
+        unsaved.delete(String(id));
         fs.rmSync(logOf(String(id)), { force: true });
         fs.rmSync(picturesOf(String(id)), { recursive: true, force: true });
         try { fs.rmSync(path.join(path.dirname(h.opts.chats), "jobs", String(id)), { recursive: true, force: true }); } catch {} // its background jobs' output, but a file a job still writes
         h.chats = h.chats.filter(c => c.id !== id);
         h.app?.forget(String(id)).catch(() => {}); // what the drive keeps of it (engine/saved.mjs)
     }
-    return { save, load, remove, append, change };
+    return { save, again, load, remove, append, change };
 }

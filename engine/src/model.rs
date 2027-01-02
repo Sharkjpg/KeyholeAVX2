@@ -29,6 +29,19 @@ pub struct Parked {
     context: Box<dyn Any>,
 }
 
+/// What an error stands for (`io::Error::get_ref`) behind which nothing that the model computed so far is to be kept: its numbers were broken, and what came before
+/// them may be as wrong without a word.
+#[derive(Debug)]
+pub struct Broken(pub String);
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Broken {}
+
 /// What a park of the context takes (`Model::park_need`), reckoned once and given to `Model::park`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Need {

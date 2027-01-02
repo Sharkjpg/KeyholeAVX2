@@ -62,15 +62,16 @@ export function link(h) {
     // from one message to the next while the servers and their lists stay as they are. The tool
     // Show is offered while the app's setting lets the model open the preview (start.mjs, `showing`), Skill while
     // the app's setting lets the model pick skills (`picking`), and Look where the model sees pictures and the host has a
-    // browser to look with (`looking`): the same for as long as one engine runs.
+    // browser to look with (`looking`): the same for as long as one engine runs. Each turn takes them once (`h.offered`): a setting
+    // changed while it runs is the next message's, since the tools stand at the prompt's start.
     const tools = () => DECLARED.filter(t => (t.name !== "Show" || h.showing?.() !== false) && (t.name !== "Skill" || h.picking?.() === true) && (t.name !== "Look" || h.looking?.() === true));
     // `keyhole_chat` names the conversation to the engine, which keeps what it has read of it on the drive under that name
     // where the setting says so (engine/src/server/saved.rs).
     const base = () => ({ model: "keyhole", system: h.mcp?.offer ? told(h.system, h.mcp.offer.instructions) : h.system,
-        tools: h.mcp?.offer ? [...tools(), ...h.mcp.offer.declared] : tools(), messages: h.chat.messages, output_config: { effort: h.effort ?? h.opts.effort }, keyhole_chat: h.chat.id });
+        tools: [...(h.offered ?? tools()), ...(h.mcp?.offer?.declared ?? [])], messages: h.chat.messages, output_config: { effort: h.effort ?? h.opts.effort }, keyhole_chat: h.chat.id });
     async function count(signal, messages = h.chat.messages) {
         const said = await post("/v1/messages/count_tokens", { ...base(), messages }, signal, async res => { if (!res.ok) throw new Error(await refusal(res)); return res.json(); });
         return { held: said.input_tokens, made: shed(said) }; // the prompt as the engine will hold it: after its shed, if this request is one that sheds
     }
-    return { post, refusal, base, count };
+    return { post, refusal, tools, base, count };
 }

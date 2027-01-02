@@ -75,8 +75,8 @@ function idle(app) {
     const lines = app.checks?.lines, bad = lines?.filter(l => l.ok === false) ?? [];
     return [section("Engine", null, el("div", { class: "card" }, el("p", { class: "card-title" }, app.phase === "ended" ? "The engine stopped by itself" : "No engine running"),
         app.phase === "ended" && app.why && el("p", { class: "said-words" }, app.why),
-        el("p", { class: "muted" }, app.phase === "ended" ? "Its log's last word is above; start it again when you like." : "Start it to chat or to serve Claude Code. The model loads in about half a minute."),
-        el("button", { type: "button", class: "btn primary", onclick: () => redraw.go("engine") }, app.phase === "ended" ? "Start again" : "Start the engine"))),
+        !page.gone && el("p", { class: "muted" }, app.phase === "ended" ? "Its log's last word is above; start it again when you like." : "Start it to chat or to serve Claude Code. The model loads in about half a minute."),
+        !page.gone && el("button", { type: "button", class: "btn primary", onclick: () => redraw.go("engine") }, app.phase === "ended" ? "Start again" : "Start the engine"))),
         lines && section("This PC", `${lines.length - bad.length} of ${lines.length} fine`, bad.length ? el("ul", { class: "plain" }, bad.map(l => el("li", { class: "bad-line" }, el("b", {}, l.what), ": ", l.says)))
             : el("p", { class: "muted" }, "Everything Keyhole needs is here."))];
 }
@@ -92,7 +92,7 @@ export function drawSide() {
     document.body.classList.toggle("no-side", screen);
     drawSwitch();
     if (off) {
-        const key = JSON.stringify([app.phase, app.why, app.checks?.lines]);
+        const key = JSON.stringify([app.phase, app.why, app.checks?.lines, page.gone]);
         if (key !== idleFor) { // drawn again (a look at this PC has ended): the card's button keeps the focus it had
             const had = engineBox.contains(document.activeElement);
             idleFor = key;

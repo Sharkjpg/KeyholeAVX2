@@ -11,6 +11,7 @@
 
 use super::Nemo;
 use super::ledger;
+use super::mend;
 use super::pass::Kind;
 use super::plan::{Rows, SHORT};
 use crate::lookup::Lookup;
@@ -59,7 +60,8 @@ impl Nemo {
         if drafts.is_empty() && self.has_head() {
             drafts = self.drafts_of_the_head(token, room);
         }
-        self.check(&[&[token], &drafts[..]].concat(), pick)
+        let done = self.check(&[&[token], &drafts[..]].concat(), pick);
+        done.map_err(|e| self.mended(e))
     }
 
     /// What the head holds likeliest behind `token`, `room` tokens at most, while the product of their shares stays at `SURE`, and at
@@ -101,8 +103,7 @@ impl Nemo {
             // The trades go on while the GPU ends the pass, and nothing was given out that an error of theirs would take back.
             self.goes_on(run, if few { Rows::Few } else { Rows::Last }, Kind::Written, &mut |_| true)?;
             let found = few.then(|| self.few(1));
-            self.asks(0, found.as_deref(), pick);
-            Ok(())
+            self.asks(0, found.as_deref(), pick).map(drop)
         } else {
             let began = Instant::now();
             // The trades that are ready go to the card while it ends the pass: they wait for nothing that the picks say.
@@ -110,7 +111,7 @@ impl Nemo {
             self.exec.given();
             self.stats.gpu += began.elapsed().as_secs_f64();
             let found = few.then(|| self.few(run.len()));
-            while let (next, true) = self.asks(kept - 1, found.as_deref(), pick) {
+            while let (next, true) = self.asks(kept - 1, found.as_deref(), pick)? {
                 if kept == run.len() || run[kept] != next {
                     break;
                 }
@@ -127,13 +128,16 @@ impl Nemo {
         done
     }
 
-    /// What `pick` says of a row of the last run's logits, by what `found` has of it, or where that has nothing (`few::read`) by the whole row.
-    fn asks(&mut self, row: usize, found: Option<&[Option<Vec<(u32, f32)>>]>, pick: &mut dyn FnMut(Row) -> (u32, bool)) -> (u32, bool) {
-        match found.map(|found| &found[row]) {
-            None => pick(Row { logits: self.logits(row..row + 1), few: None }),
-            Some(Some(few)) => pick(Row { logits: &[], few: Some(few) }),
-            Some(None) => pick(Row { logits: &self.whole_row(row), few: None }),
-        }
+    /// What `pick` says of a row of the last run's logits, by what `found` has of it, or where that has nothing (`few::read`) by the whole row. One with a score that is no
+    /// number, whose greatest is none either and which is therefore always a whole one, is an error (`mends`).
+    fn asks(&mut self, row: usize, found: Option<&[Option<Vec<(u32, f32)>>]>, pick: &mut dyn FnMut(Row) -> (u32, bool)) -> io::Result<(u32, bool)> {
+        let whole = match found.map(|found| &found[row]) {
+            Some(Some(few)) => return Ok(pick(Row { logits: &[], few: Some(few) })),
+            None if mend::numbers(self.logits(row..row + 1)) => return Ok(pick(Row { logits: self.logits(row..row + 1), few: None })),
+            None => return Err(self.mends()),
+            Some(None) => self.whole_row(row),
+        };
+        if mend::numbers(&whole) { Ok(pick(Row { logits: &whole, few: None })) } else { Err(self.mends()) }
     }
 
     /// Runs `token` alone and gives the logits behind it, where the run left them: a copy of the real model's took 0.3 ms.

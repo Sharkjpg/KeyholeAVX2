@@ -86,6 +86,7 @@ function row(s, app, again, setOn) {
         if (sure !== s.name) { sure = s.name; again(); return setTimeout(() => { if (sure === s.name) { sure = ""; again(); } }, 3000); }
         sure = "";
         const answer = await post("/api/mcp/remove", { name: s.name });
+        if (answer.status === 200 && form?.was === s.name) form = null;
         said = answer.status === 200 ? `${s.name} removed.` : `Not removed: ${answer.error}.`;
         again();
     };
@@ -132,7 +133,9 @@ export function mcpCard(app, again) {
         again();
     };
     const ready = list.filter(s => s.on && s.state === "ready").length, failed = list.filter(s => s.on && s.state === "failed").length;
-    const note = list.length ? `${on.length} of ${list.length} on${ready ? `, ${ready} ready` : ""}${failed ? `, ${failed} failed` : ""}` : "none yet";
+    // Names that are switched on and in no list now; and whether the form that is open has its place here, which an entry taken out of the app's file by hand takes with it.
+    const lost = on.filter(n => !list.some(s => s.name === n)), editing = !!form && (!form.was || list.some(s => s.name === form.was));
+    const note = list.length ? `${on.length - lost.length} of ${list.length} on${ready ? `, ${ready} ready` : ""}${failed ? `, ${failed} failed` : ""}` : "none yet";
     const find = ["mcp servers model context protocol tools", ...list.map(s => s.name)].join(" ").toLowerCase();
     return el("details", { class: "card setting-group mcp-card", "data-name": "mcp", open, ontoggle: e => { open = e.target.open; } },
         el("summary", {}, el("h2", {}, "MCP servers"), el("span", { class: "card-note" }, note)),
@@ -142,13 +145,15 @@ export function mcpCard(app, again) {
             list.length ? el("ul", { class: "mcp-servers" }, list.map(s => row(s, app, again, setOn)))
                 : el("p", { class: "muted small" }, m.claude ? "Claude Code's configuration names no MCP server, and the app's own list is empty." : "No MCP server yet: add one below, or paste its entry from its README."),
             (m.notes ?? []).map(n => el("p", { class: "mcp-why small" }, n + ".")),
+            lost.map(n => el("p", { class: "mcp-why small" }, `${n} is switched on, but no list has a server of that name for this folder. `,
+                el("button", { type: "button", class: "link small", "data-name": "mcp-off-" + n, onclick: () => setOn(n, false) }, "Switch it off"))),
             form && !form.was && editor(again, m.file),
             pasting && el("div", { class: "form mcp-form" },
                 el("textarea", { rows: 6, spellcheck: false, "data-name": "mcp-paste", placeholder: '{"mcpServers": {"name": {"command": "npx", "args": ["-y", "…"]}}}', "aria-label": "A server's entry, as its README gives it", oninput: e => { pasting.text = e.target.value; } }, pasting.text),
                 el("div", { class: "own-go" },
                     el("button", { type: "button", class: "btn primary small", "data-name": "mcp-paste-add", disabled: !!busy, onclick: add }, "Add"),
                     el("button", { type: "button", class: "btn small", onclick: () => { pasting = null; said = ""; again(); } }, "Cancel"))),
-            !form && !pasting && el("p", { class: "mcp-add" },
+            !editing && !pasting && el("p", { class: "mcp-add" },
                 el("button", { type: "button", class: "btn small", "data-name": "mcp-add", onclick: () => { form = { ...EMPTY, env: [], headers: [] }; said = ""; again(); } }, "Add a server"),
                 el("button", { type: "button", class: "btn small", "data-name": "mcp-paste-open", onclick: () => { pasting = { text: "" }; said = ""; again(); } }, "Paste from a README")),
             said && el("p", { class: "mcp-said small", role: "status" }, said)));

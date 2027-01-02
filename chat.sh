@@ -20,7 +20,7 @@
 # in 4 bits), exact, its one mode (see below); nemochonk-gsq-iq3xxs and the other nemochonk-gsq- words: the same model from ISTA-DASLab's
 # files of 28 to 40 GB. muse-glimmer-gsq-iq3xxs: a fourth model, Muse Glimmer 1.5 30B by Meta, which has no experts and lies in VRAM, exact, its one mode
 # (see below); muse-glimmer-gsq-iq2xs: the same from a smaller file, for cards of 12 and 8 GB, and muse-glimmer-int4, -q5km and -q8 from larger ones, for cards of 20 GB and more;
-# the muse-glimmer-unc words: its uncensored copies. own: a model file of one's own of one of these models but NemoChonk-Nano (another maker's file, a fine-tune),
+# the muse-glimmer-unc words: its uncensored copies. own: a model file of one's own of one of these models (another maker's file, a fine-tune),
 # from KEYHOLE_OWN_MODEL and the variables beside it (see below). `bash chat.sh models` lists the words.
 #
 # It takes the rig (`rig.sh`) for as long as the chat lasts and gives it back at the end: two
@@ -119,7 +119,7 @@ case "$word" in
             muse-glimmer-unc-gsq "Muse-Glimmer-1.5-30B, its refusals taken out by Kujirachan, in the original's GSQ-RCO IQ3_XXS packings (12.6 GB), for a card of 16 GB: exact, with the original's draft model and vision file" \
             muse-glimmer-unc-iq2m "Muse-Glimmer-1.5-30B-Uncensored by AtomicChat in IQ2_M (9.8 GB), for cards of 12 and 8 GB: exact, with the original's draft model and vision file" \
             muse-glimmer-unc-q4km "Muse-Glimmer-1.5-30B-Uncensored by AtomicChat in Q4_K_M (16.9 GB), for a card of 24 GB: exact, with the original's draft model and vision file" \
-            own "A model file of one's own of Qwen4-35B-A3B, Muse Glimmer 1.5 or Qwen3.8-Flash-Next (another maker's file, a fine-tune), named by KEYHOLE_OWN_MODEL: exact, with the drafting head or draft model and the vision file that the engine finds for it"
+            own "A model file of one's own of Qwen4-35B-A3B, Muse Glimmer 1.5, NemoChonk-Nano or Qwen3.8-Flash-Next (another maker's file, a fine-tune), named by KEYHOLE_OWN_MODEL: exact, with the drafting head or draft model and the vision file that the engine finds for it"
         exit ;;
     qwen | qwen-lean | qwen-exact | qwen-fixed8 | qwen-q8 | qwen4-35b-q4 | qwen4-35b-unc | qwen4-35b-exact | qwen4-35b | qwen4-35b-q5km | qwen4-35b-q4km | qwen4-35b-iq4xs | qwen4-35b-q4kxl | qwen4-35b-q5kxl | qwen4-35b-q6kxl | qwen4-35b-q6k | qwen4-35b-q3kxl | qwen4-35b-iq3s | qwen4-35b-q2kxl | qwen4-35b-iq2xxs | qwen4-35b-gsq-q3k | qwen4-35b-gsq-q3kxl | qwen4-35b-gsq-q4ks | qwen4-35b-gsq-q3kxxs | qwen4-35b-gsq-iq3xxs | qwen4-35b-gsq-iq3s | qwen4-35b-gsq-q2kxl | qwen4-35b-gsq-iq2s | qwen4-35b-unc-q8 | qwen4-35b-unc-iq4xs | qwen4-35b-unc-q4km | qwen4-35b-unc-q5km | qwen4-35b-unc-iq3s | qwen4-35b-unc-iq2xs | qwen4-35b-unc-iq2xxs | qwen4-35b-swift | qwen4-35b-swift-exact | qwen4-35b-swift-q5km | qwen4-35b-swift-q4km | qwen4-35b-swift-q4kxl | qwen4-35b-swift-q5kxl | qwen4-35b-swift-q6kxl | nemochonk-q4kxl | nemochonk-gsq-iq3xxs | nemochonk-gsq-iq3s | nemochonk-gsq-iq2s | nemochonk-gsq-iq2xs | nemochonk-gsq-iq2xxs | nemochonk-q3kxl | nemochonk-iq3xxs | nemochonk-q2kxl | nemochonk-iq2xxs | nemochonk-unc | nemochonk-unc-iq2s | nemochonk-unc-iq2xxs | nemochonk-unc-q4kxl | muse-glimmer-gsq-iq3xxs | muse-glimmer-gsq-iq2xs | muse-glimmer-int4 | muse-glimmer-q5km | muse-glimmer-q8 | muse-glimmer-unc | muse-glimmer-unc-gsq | muse-glimmer-unc-iq2m | muse-glimmer-unc-q4km | own) shift ;;
     *) word=qwen ;; # no word (what follows is the engine's flags): the model this project is built for
@@ -399,7 +399,7 @@ case "$word" in
     # the model, in the folders beside its folder and in those of the models' folder, else the head in the model's file, else none), `off`, or a
     # file; one that does not fit is said in the log and the model writes without it. KEYHOLE_OWN_VISION: the vision file, served: found in the same
     # places where it is unset, `off`, or a file. KEYHOLE_OWN_NAME: the model's id the server gives (`--name`; unset, the file's name). KEYHOLE_OWN_FAMILY:
-    # Qwen4-35B-A3B, Muse-Glimmer-1.5-30B or Qwen3.8-Flash-Next, for its warm-up, RAM and switches; unset, the engine's `inspect` says it from
+    # Qwen4-35B-A3B, Muse-Glimmer-1.5-30B, NemoChonk-Nano-95B-A7B or Qwen3.8-Flash-Next, for its warm-up, RAM and switches; unset, the engine's `inspect` says it from
     # the file's header (Qwen4-35B-A3B where it cannot). Qwen4-35B-A3B's switches are its 4-bit words' above; Flash-Next's and Muse Glimmer's
     # their words'. KEYHOLE_HEAD=0 starts it without a head, as for every word.
     own)

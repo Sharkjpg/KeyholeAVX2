@@ -8,16 +8,18 @@ import { dense, keysAtOnce, vramShort } from "../fit.mjs";
 const GB = 1e9, GIB = 2 ** 30;
 /** A figure of GB in steps of half a GB, down. */
 const half = gb => Math.floor(gb * 2) / 2;
-/** What to do where the RAM that a start needs was not there: a model without experts takes it for what VRAM has no room for, the others for experts. */
-const ramSays = ({ settings, file, context = 0 }) => {
+/** What to do where the RAM that a start needs was not there: a model without experts takes it for what VRAM has no room for, the others for experts. `ram`: the GB that the start
+ *  asked for them, set or this PC's own figure; less of it then, if there is less, and more where the engine says that it held too few. */
+const ramSays = ({ settings, file, context = 0, ram = settings?.ramGb }, words = "") => {
     if (dense(file)) return `This PC did not give the engine the RAM for what the graphics card has no room for at a context of ${context.toLocaleString("en-US")}. Choose a shorter context or a smaller file, or close programs that hold RAM, and start again.`;
-    const free = Math.floor(os.freemem() / GB), set = settings?.ramGb, to = Math.max(8, Math.min(set ? set - 2 : free - 2, free - 2));
-    return `This PC did not give the engine the RAM it needed. Set "RAM for experts" to ${to} GB under Settings${set ? ` (it is ${set} GB now)` : ""}, or close programs that hold RAM, and start again.`;
+    const free = Math.floor(os.freemem() / GB), set = settings?.ramGb, few = /is too little/.test(words), to = Math.max(8, few ? (ram ?? 0) + 2 : Math.min((ram ?? free) - 2, free - 2));
+    return `This PC did not give the engine the RAM it needed. ${few || ram == null || to < ram ? `Set "RAM for experts" to ${to} GB under Settings${set ? ` (it is ${set} GB now)` : ram ? ` (it was ${ram} GB, this PC's own figure)` : ""}, or close programs that hold RAM`
+        : "Close programs that hold RAM, or choose a smaller file"}, and start again.`;
 };
 
 /** Each known cause: its test on the words, and what to do, given what the start was (`at`: `settings`, the app's;
- *  `pc`, this PC's parts, pc.mjs; `file`, the catalog's file of the start, or none; `context`, its context; `load`, the
- *  load's figures where the engine said them, engine/load.mjs). */
+ *  `pc`, this PC's parts, pc.mjs; `file`, the start's file, of the catalog or one's own as one of these (models/own.mjs), or none; `context`, its context; `ram`, the GB of RAM that it
+ *  asked for experts; `load`, the load's figures where the engine said them, engine/load.mjs), and the words themselves. */
 export const CAUSES = [
     // The engine's words where the GPU was given no more of the PC's RAM (gpu.rs, `host_bound`), which the driver calls its own memory: before the VRAM's.
     { cause: "ram", test: /allocating a host storage buffer|lie in RAM, and the PC has no room for them/, says: ramSays },
@@ -32,8 +34,8 @@ export const CAUSES = [
             const took = settings?.vramGb ?? (load?.vram && slot ? (load.vram * slot) / GB : card && slot && file.fit.vram ? (file.fit.vram * slot + card - 16 * GIB) / GB : null);
             // A model whose load makes the room of its context's keys at once (NemoChonk-Nano): a card too small for them at this context, or
             // one whose memory other programs hold. Its load takes what the card gives, so a cap on its experts helps nothing.
-            const atOnce = file && keysAtOnce(file), short = atOnce ? vramShort(file, pc, context) : 0, ends = "close the programs that use the GPU (a browser, a game, another model), and start again.";
-            if (short) return `The GPU ran out of memory: ${file.id} at a context of ${context.toLocaleString("en-US")} takes ${short} GB of VRAM more than this PC's card has. `
+            const atOnce = file && keysAtOnce(file), short = atOnce && file.fit ? vramShort(file, pc, context) : 0, ends = "close the programs that use the GPU (a browser, a game, another model), and start again.";
+            if (short) return `The GPU ran out of memory: ${file.name ?? file.id} at a context of ${context.toLocaleString("en-US")} takes ${short} GB of VRAM more than this PC's card has. `
                 + (vramShort(file, pc, 32768) ? "It is too large for this card at any context: start another file." : "Choose a shorter context, and start again.");
             if (atOnce) return `The GPU ran out of memory. ${context > 32768 ? `Choose a shorter context, or ${ends}` : `C${ends.slice(1)}`}`;
             const to = took ? Math.max(1, half(took - 1)) : null;
@@ -84,5 +86,5 @@ export const CAUSES = [
 /** What to do after an engine ended with `words`, by the first cause they match, or null. */
 export function advice(words, at = {}) {
     const found = CAUSES.find(c => c.test.test(String(words ?? "")));
-    return found ? { cause: found.cause, says: found.says(at) } : null;
+    return found ? { cause: found.cause, says: found.says(at, String(words)) } : null;
 }

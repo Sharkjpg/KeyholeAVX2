@@ -95,7 +95,8 @@ export function running(st) {
 }
 
 export function drawTop() {
-    const st = page.state, { what, shape, now } = engineState(st), idle = st.app && ["idle", "ended", "stopping"].includes(st.app.phase);
+    const st = page.gone ? { ...page.state, app: undefined } : page.state; // without the host: no place to go to, and no engine
+    const { what, shape, now } = engineState(st), idle = st.app && ["idle", "ended", "stopping"].includes(st.app.phase);
     drawPlaces(st.app);
     // The folds: each pressed while its bar is folded, over the chat and the screens alike; while the preview pane is
     // open it folds both, and they wait. A screen without the engine's panel (body.no-side) has nothing to fold there.
@@ -107,7 +108,8 @@ export function drawTop() {
         button.setAttribute("aria-label", `${folded ? "Unfold" : "Fold"} ${words}`);
         button.title = pane ? "The side bars are folded while the preview pane is open" : gone ? "This screen has no engine's panel to fold" : `${folded ? "Unfold" : "Fold"} ${words}`;
     }
-    const words = running(st);
+    const words = page.gone ? [] : running(st);
+    chip.disabled = !!page.gone;
     fill(chip, words.length && !idle ? words.flatMap((w, i) => [i > 0 && el("span", { class: "dot", "aria-hidden": "true" }, "·"), el("span", { class: ["chip-model", "chip-mode"][i] ?? "chip-more" }, w)]) : "No engine running");
     lamp.className = "lamp " + (idle ? (st.app.phase === "ended" ? "stop" : "idle") : shape);
     word.textContent = idle ? (st.app.phase === "ended" ? "Stopped by itself" : st.app.phase === "stopping" ? "Stopping" : "Not running") : what;

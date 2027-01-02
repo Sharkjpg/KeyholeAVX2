@@ -56,7 +56,7 @@ const BESIDE = 5248;
  *  file at that context (app.mjs's loads.json: { vram, stay, when }; `fitHere` finds it): `ram` the GB to lock (whole, 8 to `ramMost`; less on
  *  an integrated GPU that holds every expert with the context full, where only what the load needs beside them is locked;
  *  on any GPU the engine gives back what it finds it does not need: engine/src/qwen4/open.rs), `need` the GB that
- *  hold every expert VRAM does not once the context is full, `room` what this PC leaves the engine, `fits` (every expert
+ *  hold every expert VRAM does not once the context is full, `room` what this PC leaves the engine, `fits` (it loads, with every expert
  *  in VRAM or RAM: the RAM locked holds every expert VRAM lacks with the context full), `drive` the GB of experts held nowhere, read from the drive when a token picks them (exact mode waits
  *  for them, never waiting stands in for them), `more` the GB of RAM it lacks to load at all (where this PC leaves the
  *  engine less than the 8 GB it locks at least, or than that integrated GPU's start locks), `context` the longest context, `vram` the GB the engine takes (all but
@@ -118,8 +118,8 @@ export function fit(file, pc, ctx = 0, seen = null) {
     // It fits where the RAM locked holds every expert VRAM lacks: the GB more that `need` asks for sets the RAM default
     // where this PC has the room, and is no part of whether the experts fit (UD-IQ2_XXS's 10,240 take 9.5 GB, and an
     // 8 GB laptop's 10 GB of room held them all, where `need` said 11 and the page "reads 1 GB from the drive").
-    const over = left - ram * GB, fits = !f.drive && over <= 0;
-    return { ram, need, room, fits, more: Math.max(0, (shares ? ram : 8) - free), drive: fits ? 0 : Math.max(1, Math.round(over / GB)),
+    const over = left - ram * GB, held = !f.drive && over <= 0, more = Math.max(0, (shares ? ram : 8) - free);
+    return { ram, need, room, fits: held && !more, more, drive: held ? 0 : Math.max(1, Math.round(over / GB)),
         context, vram: Math.round((card / GIB - 0.6) * 10) / 10, pool: Math.round(pool / GB * 100) / 100, lacks, rooms, loaded: whole ? f.experts : Math.min(loaded, f.experts), full, seen: seen ? seen.when ?? 0 : null };
 }
 
@@ -193,7 +193,6 @@ export const fits = (pc, ctx = 0, loads = null, own = []) => {
 const PICKED = Object.fromEntries(Object.entries(Object.groupBy(FILES.filter(f => nano(f) || dense(f)), f => f.model)).map(([id, files]) => [id, { files, pick: nano(files[0]) ? picksOf : picksWhole }]));
 /** The file to begin with on this PC of a model that has picks of its own, by its id, or null where none loads here or this PC is not read; with `among`, of
  *  the files with those ids alone (the ones on this PC). */
-export const beginNano = (pc, ctx = 0, loads = null, among = null) => beginOf("nemochonk", pc, ctx, loads, among);
 export function beginOf(model, pc, ctx = 0, loads = null, among = null) {
     const { files, pick } = PICKED[model];
     return pick(files.filter(f => !among || among.includes(f.id)), Object.fromEntries(files.map(f => [f.id, fitHere(f, pc, ctx, loads)]))).begin;

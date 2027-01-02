@@ -2,7 +2,8 @@
 // `node app/main.mjs --app --shell` with settings and conversations of a scratch folder says its page's address on its
 // standard output; the page's claim works once; a folder and a file asked for by the page's calls come to the standard
 // output as dialogs, whose answers on the standard input are what the calls give (a cancel gives none); and when the
-// standard input ends, the host ends by itself. The host is the app's own, given the network's fetch as Keyhole.exe gives
+// standard input ends, the host ends by itself. Keyhole open in a terminal meanwhile is not taken for a run that did not
+// close. The host is the app's own, given the network's fetch as Keyhole.exe gives
 // it: its settings turn off the check for a newer release, and it makes no request outside this PC. Its requests go
 // through a stand-in proxy of the check's own (Node.js's NODE_USE_ENV_PROXY), which refuses each and says what was asked.
 //
@@ -12,13 +13,18 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { APP } from "../common.mjs";
+import { pathToFileURL } from "node:url";
+import { APP, KEYHOLE } from "../common.mjs";
+import { appOpen } from "../logs.mjs";
 import { removed } from "./scratch.mjs";
+import { listen } from "../web/state.js";
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-shell-")), work = path.join(home, "work"), adapter = path.join(home, "adapter.gguf");
-fs.mkdirSync(work);
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-shell-")), work = path.join(home, "work"), adapter = path.join(home, "adapter.gguf"), skill = path.join(work, ".claude", "skills", "page-style");
+fs.mkdirSync(skill, { recursive: true });
 fs.writeFileSync(adapter, "");
-fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ v: 1, folder: work, updates: false }));
+// "Let the model pick skills" is on, with a skill to tell it of: the host did not come up so.
+fs.writeFileSync(path.join(skill, "SKILL.md"), "---\nname: page-style\ndescription: How pages look here.\n---\nUse teal headings.\n");
+fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ v: 1, folder: work, updates: false, pickSkills: true }));
 let failed = 0;
 const check = (ok, words) => { failed += !ok; console.log(`${ok ? "ok  " : "FAIL"} ${words}`); };
 // The stand-in proxy: every request through it is refused, and kept here.
@@ -30,6 +36,12 @@ const proxied = { ...process.env, NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: through,
 // The proxy sees what this Node.js asks for outside, or the check of none would prove nothing.
 await new Promise(resolve => spawn(process.execPath, ["-e", "fetch('https://example.invalid/').catch(() => {})"], { env: proxied, stdio: "ignore" }).on("exit", resolve).on("error", resolve));
 const sees = outside.splice(0).some(asked => asked.includes("example.invalid"));
+// Keyhole open in a terminal meanwhile: the mark that such a run leaves (app/logs.mjs), of a process that runs, this check's own
+// unless one is there. The window's start does not say that it ended without closing, and leaves it its mark.
+const mark = path.join(KEYHOLE, "results", "cache", "app.running"), open = await appOpen(mark), before = fs.existsSync(mark) ? fs.readFileSync(mark) : null;
+fs.mkdirSync(path.dirname(mark), { recursive: true });
+if (!open) fs.writeFileSync(mark, JSON.stringify({ pid: process.pid, since: Date.now() }));
+const marked = fs.readFileSync(mark, "utf8"), markNow = () => (fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "");
 const t0 = Date.now();
 const host = spawn(process.execPath, [path.join(APP, "main.mjs"), "--app", "--shell", "--settings", path.join(home, "settings.json"), "--chats", path.join(home, "chats")], { stdio: ["pipe", "pipe", "ignore"], env: proxied });
 const said = [], answers = [];
@@ -51,12 +63,14 @@ try {
     const origin = new URL(address).origin, post = (route, body, token) => fetch(origin + route, { method: "POST", headers: { "content-type": "application/json", ...(token && { authorization: "Bearer " + token }) }, body: JSON.stringify(body) });
     const { token } = await (await post("/api/claim", {})).json();
     check(!!token && (await post("/api/claim", {})).status === 403, "the page's claim works once");
+    const leave = new AbortController(), state = await new Promise((done, failed) => listen(origin, token, e => e.type === "state" && done(e), leave.signal).catch(failed));
+    check(state.app && state.app.crashed === null && markNow() === marked, `a Keyhole that is open in a terminal is no run that ended without closing: ${JSON.stringify(state.app?.crashed)}`);
     answers.push(home);
     const folder = await (await post("/api/app/pick", { from: work }, token)).json();
-    check(folder.folder === fs.realpathSync.native(home) && said.some(m => m.dialog === "folder" && m.from === work), `a folder: asked for at ${work}, given ${folder.folder}`);
+    check(folder.folder === fs.realpathSync.native(home) && said.some(m => m.dialog === "folder" && m.from === work && m.title === "Choose a folder"), `a folder: asked for at ${work}, given ${folder.folder}`);
     answers.push(adapter);
     const file = await (await post("/api/app/pick", { from: adapter, file: true }, token)).json();
-    check(file.file === fs.realpathSync.native(adapter) && said.some(m => m.dialog === "file" && m.from === home), `a file: asked for in its folder, given ${file.file}`);
+    check(file.file === fs.realpathSync.native(adapter) && said.some(m => m.dialog === "file" && m.from === home && m.title === "A LoRA adapter"), `a file: asked for in its folder, given ${file.file}`);
     answers.push("");
     const cancelled = await (await post("/api/app/pick", { from: work }, token)).json();
     check(cancelled.folder === "", "a cancelled dialog gives no folder");
@@ -64,11 +78,21 @@ try {
     host.stdin.end();
     const end = await Promise.race([ended, new Promise(resolve => setTimeout(() => resolve(null), 15000))]);
     check(end?.code === 0, end ? `the host ended ${end.at - released} ms after its standard input did, code ${end.code}` : "the host did NOT end within 15 s of its standard input");
+    check(markNow() === marked, "and its mark stays");
+    leave.abort();
+    // Keyhole.exe gone, and not closed, while the host still has a line for it: that it waits for Claude Code's terminal. The
+    // host stays for that terminal.
+    const left = spawn(process.execPath, ["--input-type=module", "-e", `import { linkShell, shellWaits } from ${JSON.stringify(pathToFileURL(path.join(APP, "host", "shell.mjs")).href)};
+linkShell({ url: "", quit() { shellWaits(true); setTimeout(() => process.exit(0), 1000); } });`], { stdio: ["pipe", "pipe", "ignore"] });
+    left.stdout.once("data", () => { left.stdout.destroy(); left.stdin.destroy(); });
+    const after = await new Promise(resolve => left.on("exit", resolve));
+    check(after === 0, `a host whose Keyhole.exe is gone waits for Claude Code's terminal: it ended with the code ${after}`);
     if (!sees) console.log(`skip the outside requests: this Node.js (${process.version}) sends none through a proxy named in its environment (NODE_USE_ENV_PROXY needs 22.21 or 24.5 and later)`);
     else check(!outside.length, outside.length ? `the host asked outside this PC: ${outside.join("; ")}` : "no request outside this PC");
 } finally {
     host.kill();
     proxy.close();
+    if (!open) before ? fs.writeFileSync(mark, before) : fs.rmSync(mark, { force: true });
     await removed(home);
 }
 console.log(failed ? `${failed} FAILED` : "all ok");

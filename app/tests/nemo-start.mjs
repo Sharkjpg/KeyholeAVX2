@@ -1,6 +1,6 @@
 // The Start page of a PC that has files of NemoChonk-Nano and none of the mode in its settings, while the app still reads the PC (the engine's
 // answer on the GPU takes FAKE_GPU_MS): it offers a file at once, and the one that suits the PC as soon as that is known; a file that the person
-// chose stays. An 8 GB card beside 16 GB of RAM (pc16.mjs), where the file to begin with, IQ2_XXS, is not here: IQ3_XXS then reads the drive for
+// chose stays, whether they chose it before that or after. An 8 GB card beside 16 GB of RAM (pc16.mjs), where the file to begin with, IQ2_XXS, is not here: IQ3_XXS then reads the drive for
 // less than the 53 GB file, which stands first in the catalog. A real browser without a window, the real host.
 //
 //   node app/tests/nemo-start.mjs
@@ -21,11 +21,15 @@ const [big, small] = ["UD-Q4_K_XL", "GSQ-RCO-IQ3_XXS"].map(name => FILES.find(f 
 for (const f of [big, small]) sparse(path.join(models, f.folder), Object.fromEntries(f.shards.map(s => [s.name, s.size])));
 settings.set({ models });
 process.chdir(box.work);
-const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine } });
-const page = await open(host.url + "/", box.home, { width: 1240, height: 860 });
+let host, page;
+const opened = async home => {
+    host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
+        claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine } });
+    page = await open(host.url + "/", home, { width: 1240, height: 860 });
+};
 const field = `document.querySelector("[data-name=file]")`, choose = id => page.run(`(() => { const s = ${field}; s.value = ${JSON.stringify(id)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
 try {
+    await opened(box.home);
     await page.until(`${field}?.value`, "a file offered before this PC is read");
     assert.deepStrictEqual(await page.run(`[${field}.value, !!document.querySelector(".spread-source .fit")]`), [big.id, false]);
     await page.until(`document.querySelector(".spread-source .fit")`, "this PC read");
@@ -36,8 +40,25 @@ try {
     await page.run(`fetch("/api/app/settings", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ set: { ramGb: 9 } }) }).then(r => r.status)`);
     await page.until(`/9 GB/.test(document.querySelector("[data-tier=ram]").textContent)`, "a setting changed");
     assert.strictEqual(await page.run(`${field}.value`), big.id);
+    // One who chooses before this PC is read: that choice stays, and so does a later one of the file that was offered first.
+    page.close();
+    host.quit();
+    await host.ended;
+    await opened(path.join(box.home, "again"));
+    await page.until(`${field}?.value === ${JSON.stringify(big.id)} && !document.querySelector(".spread-source .fit")`, "a file offered before this PC is read, in the app opened again");
+    await choose(small.id);
+    await page.until(`document.querySelector(".spread-source .fit")`, "this PC read again");
+    assert.strictEqual(await page.run(`${field}.value`), small.id);
+    await choose(big.id);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.strictEqual(await page.run(`${field}.value`), big.id);
+    // Once the host is gone no screen of the app's can do anything: the chat comes back, with the line that says what to do, and no button leads to one.
+    host.quit();
+    await page.until(`document.querySelector(".strip[role=alert]")`, "the connection said to be gone");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".strip[role=alert]").textContent.startsWith("The connection to Keyhole is gone"), document.querySelector(".screen").hidden, [...document.querySelectorAll(".place")].filter(p => p.offsetParent).length,
+        [...document.querySelectorAll("button:not([disabled])")].filter(b => b.offsetParent && /start/i.test(b.textContent)).length]`), [true, true, 0, 0]);
     if (page.errors.length) throw new Error("the page's errors:\n" + [...new Set(page.errors)].join("\n"));
-    console.log("ok: the Start page with files of NemoChonk-Nano alone offers the one that suits the PC once that is read, and keeps the one chosen");
+    console.log("ok: the Start page with files of NemoChonk-Nano alone offers the one that suits the PC once that is read, and keeps the one chosen; the chat and no dead button once the host is gone");
 } finally {
     page?.close();
     host?.quit();

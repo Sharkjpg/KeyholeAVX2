@@ -411,30 +411,30 @@ export const MODELS = [
                 shards: nemoGsq("IQ2_XXS", 28141301344, "b989bc6f1353aae89e4678e8c46031fb3d699c4a245674e8d875a4c1f46b7906"),
                 modes: [EXACT("nemochonk-gsq-iq2xxs")], fit: { experts: NNEMO, slot: 2023424, mean: 1687845, fixed: 2.31e9, vram: 6640, head: NEMO_HEAD, score: 95.8, tps: 171,
                     sizes: [[2023424, 1], [1925120, 3], [1826816, 6], [1728512, 8], [1630208, 1], [1605632, 2], [1531904, 1], [1507328, 2], [1433600, 1], [1384448, 2], [1310720, 1]] } },
-            // unsloth's under 4 bits, by their headers as the files above; `vram` reckoned from what those loads held.
+            // unsloth's under 4 bits, by their headers as the files above; `vram` and `tps` by their runs of 2027-01-02 (results/benchmarks.md, "NemoChonk-Nano-95B-A7B").
             { id: "NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL", ...NEMO_UD,
                 says: "unsloth's, near the 4-bit file: for 64 GB of RAM",
                 quant: "experts MXFP4, IQ3_S and IQ3_XXS by layer, the rest Q8_0, Q6_K and BF16",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL.gguf", size: 49906151968, sha256: "47fc2bff47fa9bfa7298aac15229bb436e843fd4d1340b29928a1d7f48687821" }],
-                modes: [EXACT("nemochonk-q3kxl")], fit: { experts: NNEMO, slot: 3350528, mean: 3172937, fixed: 3.74e9, vram: 3107, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-q3kxl")], fit: { experts: NNEMO, slot: 3350528, mean: 3172937, fixed: 3.74e9, vram: 3107, head: NEMO_HEAD, tps: 77,
                     sizes: [[3350528, 15], [3031040, 9], [2883584, 4]] } },
             { id: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS", ...NEMO_UD,
                 says: "unsloth's: for 48 GB of RAM",
                 quant: "experts IQ2_S to MXFP4 by layer, the rest Q8_0, Q6_K and BF16",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS.gguf", size: 41400149536, sha256: "188ff74867fc4e4658269c961164232537bb8a7bc1666b6d91a780c1a5861e29" }],
-                modes: [EXACT("nemochonk-iq3xxs")], fit: { experts: NNEMO, slot: 3031040, mean: 2598034, fixed: 3.58e9, vram: 3856, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-iq3xxs")], fit: { experts: NNEMO, slot: 3031040, mean: 2598034, fixed: 3.58e9, vram: 3790, head: NEMO_HEAD, tps: 97,
                     sizes: [[3031040, 4], [2883584, 5], [2686976, 1], [2564096, 7], [2416640, 4], [2392064, 2], [2367488, 1], [2244608, 4]] } },
             { id: "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL", ...NEMO_UD,
                 says: "unsloth's: for a 16 GB card and 32 GB of RAM",
                 quant: "experts IQ2_XS to IQ3_S by layer, the rest Q6_K, Q8_0 and BF16",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf", size: 38325811744, sha256: "fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329" }],
-                modes: [EXACT("nemochonk-q2kxl")], fit: { experts: NNEMO, slot: 2711552, mean: 2392649, fixed: 3.45e9, vram: 4241, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-q2kxl")], fit: { experts: NNEMO, slot: 2711552, mean: 2392649, fixed: 3.45e9, vram: 4220, head: NEMO_HEAD, tps: 112,
                     sizes: [[2711552, 2], [2564096, 11], [2416640, 2], [2392064, 1], [2244608, 1], [2220032, 8], [2121728, 3]] } },
             { id: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS", ...NEMO_UD,
                 says: "unsloth's smallest: for an 8 GB card, or 16 GB of RAM",
                 quant: "experts IQ1_S to IQ2_S by layer, the rest Q8_0, Q6_K, Q5_K and Q4_K",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf", size: 26760020512, sha256: "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839" }],
-                modes: [EXACT("nemochonk-iq2xxs")], fit: { experts: NNEMO, slot: 1925120, mean: 1625527, fixed: 2.98e9, vram: 6530, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-iq2xxs")], fit: { experts: NNEMO, slot: 1925120, mean: 1625527, fixed: 2.98e9, vram: 6340, head: NEMO_HEAD, tps: 151,
                     sizes: [[1925120, 1], [1826816, 8], [1728512, 6], [1531904, 2], [1433600, 11]] } },
         ],
     },
@@ -447,19 +447,19 @@ export const MODELS = [
                 says: "For a 16 GB card and 32 GB of RAM. By Abiray",
                 quant: "experts IQ2_XXS to IQ3_S by layer, the rest IQ2_XS to Q4_K, Q8_0 and BF16",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ3_XXS.gguf", size: 37211627104, sha256: "984210d68ac0537b1e1a7c1ef5efe07e54124b26650b60ffa9a6e624167b20b9" }],
-                modes: [EXACT("nemochonk-unc")], fit: { experts: NNEMO, slot: 2711552, mean: 2283813, fixed: 2.84e9, vram: 4710, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-unc")], fit: { experts: NNEMO, slot: 2711552, mean: 2283813, fixed: 2.84e9, vram: 4710, head: NEMO_HEAD, tps: 146,
                     sizes: [[2711552, 1], [2564096, 6], [2416640, 3], [2367488, 2], [2269184, 2], [2220032, 7], [2170880, 1], [2121728, 2], [2023424, 1], [1925120, 2], [1728512, 1]] } },
             { id: "NemoChonk-Nano-95B-A7B-Uncensored-GSQ-RCO-IQ2_S", ...NEMO_ABIRAY,
                 says: "For a 12 GB card and 32 GB of RAM. By Abiray",
                 quant: "experts IQ1_M to IQ3_S by layer, the rest IQ1_M to Q4_K, Q8_0 and BF16",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ2_S.gguf", size: 34279095904, sha256: "531d9f748beecf98b5229b24d6137839013acef7d294c3d928ad03f808be0e07" }],
-                modes: [EXACT("nemochonk-unc-iq2s")], fit: { experts: NNEMO, slot: 2564096, mean: 2086327, fixed: 2.74e9, vram: 5205, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-unc-iq2s")], fit: { experts: NNEMO, slot: 2564096, mean: 2086327, fixed: 2.74e9, vram: 5205, head: NEMO_HEAD, tps: 158,
                     sizes: [[2564096, 2], [2416640, 3], [2367488, 1], [2269184, 2], [2220032, 4], [2121728, 2], [2023424, 5], [1925120, 2], [1826816, 4], [1728512, 2], [1507328, 1]] } },
             { id: "NemoChonk-Nano-95B-A7B-Uncensored-UD-IQ2_XXS", ...NEMO_CHIPS,
                 says: "For an 8 GB card, or 16 GB of RAM. By Kujirachan",
                 quant: "experts IQ1_S to IQ2_S by layer, the rest Q8_0, Q6_K, Q5_K and Q4_K",
                 shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-IQ2_XXS.gguf", size: 26760020512, sha256: "22ca351ca3000f96892ea4c49de0f746f66d5e9a3c662b6dd3a72182409dce1a" }],
-                modes: [EXACT("nemochonk-unc-iq2xxs")], fit: { experts: NNEMO, slot: 1925120, mean: 1625527, fixed: 2.98e9, vram: 6530, head: NEMO_HEAD,
+                modes: [EXACT("nemochonk-unc-iq2xxs")], fit: { experts: NNEMO, slot: 1925120, mean: 1625527, fixed: 2.98e9, vram: 6340, head: NEMO_HEAD, tps: 159,
                     sizes: [[1925120, 1], [1826816, 8], [1728512, 6], [1531904, 2], [1433600, 11]] } },
             { id: "NemoChonk-Nano-95B-A7B-Uncensored-UD-Q4_K_XL", ...NEMO_CHIPS,
                 says: "For 64 GB of RAM: the experts as released. By Kujirachan",
@@ -509,8 +509,8 @@ export const STARTS = KNOWN.filter(s => !s.file.checking);
  *  9.06 GB of the RAM for experts at 524,288; results/long-context.md, "Past 262,144 in the engine"). Not the 8-bit files,
  *  whose experts the drive serves in part already, and not the never-waiting mode, not tried with the old keys in RAM.
  *  NemoChonk-Nano takes 262,144, its engine's longest, in 32 bits at every length. Flash-Next's modes take 131,072. Muse
- *  Glimmer takes the 1,048,576 it was made for, as many of them as the card has the VRAM for. */
-export const longest = (file, mode) => (file.kind === "q35-4bit" && mode.name === "Exact" ? 524288 : file.kind === "muse" ? 1048576 : file.kind.startsWith("flash") ? 131072 : 262144);
+ *  Glimmer takes the 1,048,576 it was made for, as many of them as the card has the VRAM for. A file of one's own says its family's (own.mjs). */
+export const longest = (file, mode) => file.longest ?? (file.kind === "q35-4bit" && mode.name === "Exact" ? 524288 : file.kind === "muse" ? 1048576 : file.kind.startsWith("flash") ? 131072 : 262144);
 /** A file's address: its repository at the pinned revision, at its path there. */
 export const url = (item, shard) => `https://huggingface.co/${item.repo}/resolve/${item.revision}/${shard.at ?? shard.name}`;
 /** Where an item's shards go: its folder under the models' folder. */

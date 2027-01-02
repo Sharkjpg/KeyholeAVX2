@@ -24,19 +24,22 @@ export function shellWaits(waiting) {
     if (linked) say({ waiting: waiting ? "claude" : "" });
 }
 
-/** The window's dialog for a folder, or with `file` for a GGUF file, opened at `from`: the path chosen, or "" if it was
- *  cancelled (or the window has gone). */
-export function shellDialog(from, file = false) {
+/** The window's dialog for a folder, or with `file` for a GGUF file, opened at `from` and titled `title`: the path chosen, or
+ *  "" if it was cancelled (or the window has gone). */
+export function shellDialog(from, file = false, title = "Choose a folder") {
     if (!process.stdin.readable) return Promise.resolve("");
     return new Promise(resolve => {
         waiting.set(++asked, resolve);
-        say({ dialog: file ? "file" : "folder", id: asked, from: from || "" });
+        say({ dialog: file ? "file" : "folder", id: asked, from: from || "", title });
     });
 }
 
 /** Tells the window the host's address, and quits the host when the window lets go of it. */
 export function linkShell(host) {
     linked = true;
+    // Nothing reads there any more once Keyhole.exe is gone. Left to nobody, the error of a line written then ended the host,
+    // and with it the engine that Claude Code's open terminal still worked on (`shellWaits`).
+    process.stdout.on("error", () => {});
     const lines = readline.createInterface({ input: process.stdin });
     lines.on("line", line => {
         let said;

@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { WINDOWS, fold, slash, sum } from "../common.mjs";
+import { WINDOWS, fold, slash, sum, under } from "../common.mjs";
 import { decoded, encoded } from "./text.mjs";
 
 // The content of the last call that was refused (a create over a file, a replace that would drop most of one, a path
@@ -64,8 +64,7 @@ const linkAt = target => { try { return fs.lstatSync(target).isSymbolicLink(); }
  *  whole path, whether that path is inside the folder by its name, and, if it is, whether a link on the way leads out of it
  *  all the same. */
 export function locate(given) {
-    const root = fs.realpathSync(process.cwd());
-    const within = p => fold(p) === fold(root) || fold(p).startsWith(fold(root) + path.sep);
+    const root = fs.realpathSync(process.cwd()), within = p => under(p, root);
     const target = path.resolve(root, meant(given));
     const inside = within(target);
     let folder = fold(target) === fold(root) ? root : path.dirname(target); // the nearest folder that exists, as it really is
@@ -223,6 +222,7 @@ export function write(given, content, mode = "create", cut = "", known = null, c
     const text = raw && decoded(raw), held = text?.text ?? raw?.toString("utf8") ?? ""; // what the file holds, in whichever encoding (text.mjs)
     // A path that is a folder's, or that goes through a file: the system's words for either say something else.
     if (stat?.isDirectory()) throw new Error(`${given} is a folder` + (content && `. ${remember(chat, content, frag, t => fold(t).startsWith(fold(target) + path.sep))} the path with the file's name in it, the mode, and no content parameter`));
+    if (stat && !there) throw new Error(`${given} is not a file but a pipe or a device: nothing is written to it`); // on the host's only thread, such a write waits until a program reads it, perhaps for good
     for (let up = path.dirname(target); fold(up) !== fold(root); up = path.dirname(up)) if (statOf(up)?.isFile()) throw new Error(`${slash(path.relative(root, up))} is a file, so ${given} cannot be in it: give another path`);
     // A call without content is the confirmation of a refused one, or it makes an empty file. Where nothing is remembered
     // for it, because another file's call came between, it emptied the model's own file or "appended 0 characters", and the

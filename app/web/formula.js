@@ -180,7 +180,7 @@ export function formula(tex, display = false) {
             return ord(node("mrow", [open && fence(open, "prefix"), ...kids, close && fence(close, "postfix")].filter(Boolean)));
         },
         begin: () => environment(raw()),
-        not: () => { const one = atom(), sign = one?.n.k[0]; return typeof sign === "string" ? { ...one, n: { ...one.n, k: [NEGATED[sign] ?? sign + "\u0338"] } } : fail(); },
+        not: () => { const one = atom(), sign = one?.n.k[0]; return typeof sign === "string" ? { ...one, n: { ...one.n, k: [has(NEGATED, sign) ? NEGATED[sign] : sign + "\u0338"] } } : fail(); },
         pmod: () => ord(node("mrow", [space(1).n, node("mo", "(", { stretchy: "false" }), node("mi", "mod"), thin(), argument(), node("mo", ")", { stretchy: "false" })])),
         bmod: () => ({ n: node("mo", "mod", { form: "infix", lspace: "0.2222em", rspace: "0.2222em" }), c: "op" }),
         color: () => (raw(), null),

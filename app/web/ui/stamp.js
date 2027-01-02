@@ -12,7 +12,7 @@ export function stamp(ms, more = "") {
     return el("time", { class: "stamp", dateTime: when.toISOString(), title: WHOLE.format(when) + more }, SHORT.format(when));
 }
 
-const seconds = ms => (ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
+const seconds = ms => { const s = Math.round(ms / 1000); return ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 /** A turn's speed of writing, in tokens a second, as the status line writes it; "" where it wrote nothing. */
 const speed = (written, wrote) => {
     if (!written || !wrote) return "";

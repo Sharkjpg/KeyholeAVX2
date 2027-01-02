@@ -223,6 +223,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         h.chat.messages = tail[0].role === "user" ? [{ role: "user", content: [head, ...tail[0].content] }, ...tail.slice(1)] : [{ role: "user", content: [head] }, ...tail];
         tell.patch(n, { state: "reading", ms: Date.now() - t0, ...(!written && { text: summary }) });
         h.chat.skills = []; // a skill's instructions may be gone with what was summarised: named again, it is sent again
+        delete h.chat.today; // and so may a day that was told since the first (message.mjs)
         if (h.chat.before) h.chat.before.skills = [];
         h.settle = { n, since: Date.now() };
         h.tally.compactions++;
@@ -271,6 +272,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
             // output is not asked (`output`), nor a Look at a page of the working folder's own server or a Show of one
             // (`mine`, their ports: start.mjs).
             const goal = own ? offer.target(call.name, call.input) : null, mine = (call.name === "Look" || call.name === "Show") && { mine: await h.mine(call.input) };
+            if (signal.aborted) return failed("stopped by the user before it ran", "denied"); // stopped while those were looked for: a question asked now hears of no stop, and waited for an answer
             let need;
             try {
                 need = own ? goal && decide("MCP", { server: goal.server, tool: goal.tool, arguments: goal.args }, { ...h.allowed, tools: mcp.allowedHere(), always: mcp.always() })
@@ -336,8 +338,10 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         try {
             await dropped;
             await h.left.clear(); // what other conversations left running, where this one begins
+            if (signal.aborted) throw new Error("stopped"); // before the wait for the servers, which hears only of a stop that comes while it waits
             await mcp.prepare(signal); // the MCP servers switched on: started where they are not running, and what is offered of them
             h.resystem?.(); // a skill installed since the last turn, where the model is told of them (start.mjs)
+            h.offered = link.tools(); // the turn's own to its end, as that text and the effort are
             if (signal.aborted) throw new Error("stopped");
             for (let cuts = 0; ;) {
                 const room = await fit(signal), content = [];
@@ -408,7 +412,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 if (h.chat.items.length > first) tell.patch(h.chat.items.length - 1, { end: { at: Date.now(), took: tally.took, written: tally.written, wrote: tally.wrote } });
                 chats.save();
             } finally {
-                h.abort = h.effort = null;
+                h.abort = h.effort = h.offered = null;
                 try { tell.told(); } catch {} // before the end of `busy`, so that the page's line goes from the turn's story straight to its last words
                 tell.working(false);
             }

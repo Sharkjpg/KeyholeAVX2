@@ -43,6 +43,9 @@ export async function removals({ home, whole, folder, sparse, lines, IQ4 }) {
     fs.writeFileSync(path.join(lock, "who"), `owner, since 10:00:00: serve (process ${process.pid})\n`);
     assert.deepEqual(await whole(["remove", "iq4xs", "--yes"]), [1, "", `an engine (since 10:00:00, process ${process.pid}) runs and may read ${IQ4}: it can be deleted once that has ended (keyhole-cli stop, or the app's Engine page)\n`]);
     fs.rmSync(lock, { recursive: true });
+    [code, , err] = await whole(["remove", "iq4xs"], { ANSWER: "y", ANSWER_ENGINE: lock }); // one that was started while the question stood
+    assert.ok(code === 1 && / runs and may read .*: it can be deleted once that has ended/.test(err.trim().split("\n").at(-1)) && all() === before, err);
+    fs.rmSync(lock, { recursive: true });
     fs.writeFileSync(part, `${process.pid} x`);
     assert.deepEqual(await whole(["remove", "iq4xs", "--yes"]), [1, "", `${iq4.shards[0].name} is being downloaded (process ${process.pid}): stop that first\n`]);
     fs.rmSync(part);

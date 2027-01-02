@@ -765,6 +765,22 @@ impl Store {
         unsafe { self.ram.add(self.region_at(self.slot_of[id as usize] as usize, part) + (self.offset(id, part) % PAGE as u64) as usize) }
     }
 
+    /// Where the model's files have a matrix of an expert: the file, the byte there, and its bytes.
+    pub fn in_file(&self, id: u32, part: usize) -> (&std::path::Path, u64, usize) {
+        let l = id as usize / self.experts;
+        (&self.readers.files[self.files[l][part]], self.offset(id, part), self.layer_bytes(l, part))
+    }
+
+    /// Gives all matrices of an expert that RAM holds, each with its number, the file's bytes again, for one that was found to have others (nemo/mend.rs): it is as the file has it from then on.
+    pub fn put_right(&mut self, id: u32, matrices: [(usize, &Vec<u8>); 2]) {
+        for (part, bytes) in matrices {
+            assert!(self.arrived(id) && bytes.len() == self.layer_bytes(id as usize / self.experts, part));
+            // Safety: the expert's own bytes in its slot, which nothing else reads or writes while the store is borrowed.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.place(id, part), bytes.len()) };
+        }
+        self.formed[self.slot_of[id as usize] as usize] = false;
+    }
+
     /// Experts that a call may ask for together, whichever they are: as many as there are slots that are not pinned, or as fit beside
     /// what is.
     pub fn unpinned(&self) -> usize {

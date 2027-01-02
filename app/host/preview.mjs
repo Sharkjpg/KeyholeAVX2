@@ -19,14 +19,16 @@
 //   its bar of servers, where the page's own server shows it (web/pane/preview.js).
 // - A reply's code block (HTML, SVG) is served too, as the page sends it (`snippet`), at an address of its own.
 // - With the pane's switch "Network" off, as it is at each start, a page or an SVG gets a Content-Security-Policy that
-//   lets it load and send nothing beyond this server (CLOSED).
-// - A page or an SVG is sandboxed by its own answer too (SANDBOX), wherever it is opened: in the browser ("Open in the
-//   browser") or in a frame that has no sandbox of its own (the PDF's), it still runs at an opaque origin, not at
+//   lets it load and send nothing beyond this server (CLOSED). So does an XML file: a browser runs the scripts of the
+//   XHTML in one, and a page that took its frame to one sent from there what it had read of the folder.
+// - A page, an SVG or an XML file is sandboxed by its own answer too (SANDBOX), wherever it is opened: in the browser ("Open
+//   in the browser") or in a frame that has no sandbox of its own (the PDF's), it still runs at an opaque origin, not at
 //   127.0.0.1's, whose cookies other servers of this PC may have set.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { under } from "../common.mjs";
 import { secret } from "../tools/files.mjs";
 
@@ -94,7 +96,7 @@ function tag(text, start) {
  *  localhost alone (server.mjs). Nor does it govern a hint to connect early (`<link rel=preconnect>`), which still has
  *  the browser look up a name and open a connection to it, or WebRTC: docs/app.md says what each of them still lets out. */
 const CLOSED = origin => `default-src ${origin} 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri ${origin}`;
-/** The sandbox of every page and SVG, the preview frame's own: scripts, and nothing more. */
+/** The sandbox of every page, SVG and XML file, the preview frame's own: scripts, and nothing more. */
 const SANDBOX = "sandbox allow-scripts";
 
 /** A code block of a reply, kept for its preview (`snippet`): at most SNIPPETS of them, the oldest let go, each of at most
@@ -110,9 +112,10 @@ export async function previewServer(h) {
     const server = http.createServer((req, res) => {
         const here = `127.0.0.1:${server.address().port}`, origin = "http://" + here;
         const send = (code, words) => { res.writeHead(code, { ...HEADERS, "content-type": "text/plain; charset=utf-8" }); res.end(req.method === "HEAD" ? undefined : words); };
+        const policy = () => ({ "content-security-policy": h.previewNetwork === true ? SANDBOX : `${CLOSED(origin)}; ${SANDBOX}` });
         const page = (text, type) => {
             const html = type.startsWith("text/html"), bytes = Buffer.from(html ? probed(text, h.appOrigin ?? "null") : text);
-            res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": bytes.length, "content-security-policy": h.previewNetwork === true ? SANDBOX : `${CLOSED(origin)}; ${SANDBOX}` });
+            res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": bytes.length, ...policy() });
             res.end(req.method === "HEAD" ? undefined : bytes);
         };
         try {
@@ -135,9 +138,9 @@ export async function previewServer(h) {
             if (!real || !under(target, root) || !under(real, base) || path.relative(base, real).split(path.sep).some(p => p.startsWith(".")) || secret(path.basename(real))) return send(404, "no such file in the folder");
             const type = TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream";
             if (type.startsWith("text/html") || type.startsWith("image/svg")) return page(fs.readFileSync(target, "utf8"), type);
-            res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": stat.size });
+            res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": stat.size, ...(type === "application/xml" && policy()) });
             if (req.method === "HEAD") return res.end();
-            fs.createReadStream(target).on("error", () => res.destroy()).pipe(res);
+            pipeline(fs.createReadStream(target), res, () => {}); // a load that is left halfway (the page loaded again, a film's start alone) closes the file too
         } catch {
             if (!res.headersSent) send(500, "the file could not be read");
         }

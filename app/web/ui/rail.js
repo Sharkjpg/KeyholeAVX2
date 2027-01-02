@@ -33,9 +33,21 @@ const when = time => new Date(time).toLocaleString([], WHEN[group(time)]);
 /** A row's hover text: the whole title, the row showing what fits of it; the whole date and time; and the folder. */
 const about = c => [c.title || "Untitled", new Date(c.updated).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }), c.folder].filter(Boolean).join("\n");
 
-/** A conversation's row: open it, or delete it (a second click within 3 s). */
+/** A conversation's row: open it, or delete it (a second click within 3 s). Opening another and deleting the one shown both take the
+ *  preview pane away, and ask first about an edit there that is not saved. */
 function row(c) {
     const st = page.state, here = c.id === st.chat.id;
+    const drop = async e => {
+        const cross = e.target;
+        if (!cross.dataset.sure) {
+            [cross.dataset.sure, cross.textContent] = ["1", "Delete?"];
+            setTimeout(() => { delete cross.dataset.sure; cross.textContent = "×"; }, 3000);
+            return;
+        }
+        if (here && !(await mayLeave())) return;
+        const answer = await post("/api/delete", { id: c.id });
+        if (answer.status !== 200) { page.hint = `Not deleted: ${answer.error}.`; redraw.composer(); }
+    };
     return el("div", { class: "chat" + (here ? " here" : "") },
         el("button", { type: "button", class: "open", disabled: st.busy && !here, title: about(c),
             onclick: async () => {
@@ -46,9 +58,7 @@ function row(c) {
                 const answer = await post("/api/open", { id: c.id });
                 if (answer.status !== 200) { page.hint = `Not opened: ${answer.error}.`; redraw.composer(); }
             } }, el("span", { class: "title" }, c.title || "Untitled"), el("span", { class: "when" }, when(c.updated))),
-        el("button", { type: "button", class: "drop", title: "Delete this conversation", "aria-label": `Delete the conversation “${c.title}”`, disabled: st.busy && here,
-            onclick: e => (e.target.dataset.sure ? post("/api/delete", { id: c.id })
-                : ((e.target.dataset.sure = "1"), (e.target.textContent = "Delete?"), setTimeout(() => { delete e.target.dataset.sure; e.target.textContent = "×"; }, 3000))) }, "×"));
+        el("button", { type: "button", class: "drop", title: "Delete this conversation", "aria-label": `Delete the conversation “${c.title}”`, disabled: st.busy && here, onclick: drop }, "×"));
 }
 
 // What the bar was last drawn from. The host's events come many times a second while the engine works; the bar is

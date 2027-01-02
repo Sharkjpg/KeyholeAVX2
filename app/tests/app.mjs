@@ -10,14 +10,16 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import "./pc32.mjs";
-import { shellEnv } from "../app.mjs";
+import { linuxTerminal, shellEnv } from "../app.mjs";
 import { WINDOWS } from "../common.mjs";
 import { loadOf } from "../engine/load.mjs";
 import { plan, wordOf } from "../engine/modes.mjs";
 import { began, take } from "../engine/rig.mjs";
+import { savedChats } from "../engine/saved.mjs";
+import { ask, launch as launchEngine, watched } from "../engine/serve.mjs";
 import { earlierFigures, fastest, fit, fitHere, fits, nearest, ramMost, ramVars } from "../fit.mjs";
 import { advice } from "../engine/advice.mjs";
-import { memlock } from "../checks.mjs";
+import { engineLack, memlock } from "../checks.mjs";
 import { closed as runClosed, lastRun, tilde } from "../logs.mjs";
 import { FILES, STARTS } from "../models/catalog.mjs";
 import { start } from "../host/start.mjs";
@@ -25,7 +27,7 @@ import { reader } from "../host/status.mjs";
 import { lineOf, local, parse, resets } from "../resets.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { WATCH } from "./fake.mjs";
-import { scratch } from "./scratch.mjs";
+import { MODEL_FILES, scratch, sparse } from "./scratch.mjs";
 import { address, addresses } from "../engine/lan.mjs";
 import { described, launch, store } from "../settings.mjs";
 import { apply, call, empty, listen } from "../web/state.js";
@@ -46,7 +48,9 @@ const bin = path.join(home, "bin"), claudeSaw = path.join(home, "claude-saw.json
 fs.mkdirSync(bin);
 fs.writeFileSync(path.join(bin, "claude"), `#!/usr/bin/env node\nconst fs = require("fs");\nfs.writeFileSync(${JSON.stringify(claudeSaw)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: { ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL, CLAUDE_CODE_MAX_OUTPUT_TOKENS: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, KEYHOLE_MCP: process.env.KEYHOLE_MCP, KEYHOLE_MCP_OWN: process.env.KEYHOLE_MCP_OWN } }));\nconst t = setInterval(() => { if (fs.existsSync(${JSON.stringify(claudeSaw + ".done")}) || Date.now() - ${Date.now()} > 120000) { clearInterval(t); } }, 100);\n`, { mode: 0o755 });
 process.env.PATH = bin + path.delimiter + (process.env.PATH ?? ""); // the app finds this one, on a PC without Claude Code too
+let noTerminal = false; // one that cannot be started
 const opens = ({ script, effort, folder, env }) => {
+    if (noTerminal) return spawn(path.join(home, "no-such-terminal"), [], { stdio: "ignore" });
     const name = Object.keys(env).find(key => key.toUpperCase() === "PATH");
     return spawn(gitBash(), [script, "--effort", effort], { cwd: folder, env: { ...env, [name]: bin + path.delimiter + env[name] }, stdio: "ignore", windowsHide: true });
 };
@@ -65,7 +69,8 @@ const report = ({ at, record = 1, code = 141, id = "ea4fca80-8d62-48d8-8c36-900a
     .replace(/SystemTime='[^']+'/, `SystemTime='${new Date(at).toISOString()}'`).replace(/<EventRecordID>\d+/, `<EventRecordID>${record}`).replace("'P1'>141", `'P1'>${code}`)
     .replaceAll("ea4fca80-8d62-48d8-8c36-900a841caca9", id).replace("WATCHDOG-20261204-1903", `WATCHDOG-${dump}`).replace("_141_", `_${code}_`);
 const windowsLog = { System: "", Application: "" }, asked = [];
-const events = (name, query) => { asked.push([name, query]); return Promise.resolve(windowsLog[name] ?? ""); };
+let logsRead = null; // what a look at them waits for: on a busy PC one takes some tenths of a second and more
+const events = async (name, query) => { const now = windowsLog[name] ?? ""; asked.push([name, query]); await logsRead; return now; };
 // This PC's network adapters as the app reads them (engine/lan.mjs), scratch ones that the check changes as a PC's change:
 // a home network's cable, Hyper-V's switch for WSL, and VirtualBox's host-only adapter, which no network gave an address.
 // The scripted engine notes each POST /keyhole/lan in the file FAKE_LAN names.
@@ -289,6 +294,8 @@ try {
     assert.deepStrictEqual([fit(iq4, laptop()).loaded, fit(iq4, laptop(0)).loaded, fitHere(iq4, laptop(0), 0, { "qwen4-35b-iq4xs 49152": { vram: 1746, when: 1 } }).loaded, fitHere(iq4, laptop(0), 0, { "qwen4-35b-iq4xs 49152": { vram: 1746, when: 1 } }).seen],
         [1118, 1705, 1746, 1]);
     assert.deepStrictEqual([fit(iq2, laptop(0)).fits, fit(iq2, laptop(0)).drive, fit(iq4, laptop(0)).fits, fastest(laptop(0)), nearest(laptop(0))], [true, 0, false, null, null]);
+    // A PC of 12 GB beside a card of 16 that holds most of that file leaves less than the 8 GB a start locks: it lacks RAM to load it, and the file does not fit.
+    assert.deepStrictEqual([11.7, 15.7].map(ram => { const f = fit(iq2, { ram: ram * 2 ** 30, gpu: { bytes: 2 ** 34 } }); return [f.fits, f.more, f.drive]; }), [[false, 1, 0], [true, 0, 0]]);
     // The context and the RAM that an earlier version settled from Flash-Next's file at its first open, before any file
     // was chosen, are put back to auto (once, at the next open: app.mjs); a pair that is not that one stays as it was set.
     const flash = FILES.find(f => f.id === "Qwen3.8-Flash-Next-IQ4_NL"), pc16 = { ram: 32 * 2 ** 30, gpu: { bytes: 16 * 2 ** 30 } };
@@ -303,6 +310,13 @@ try {
         [["vram", "9"], ["vram", "7.5"], ["vram", "8"]]);
     assert.deepStrictEqual(["error: the GPU stopped answering (ERROR_DEVICE_LOST): its driver reset it", "reading an event: ERROR_DEVICE_LOST", "panicked at src\\qwen4\\open.rs:236:9: the warm-up trace is from another model",
         "error: no Vulkan GPU was found", "index out of bounds: the len is 11 but the index is 11", ""].map(w => advice(w)?.cause ?? null), ["lost", "lost", "file", "vulkan", null, null]);
+    // Short of RAM, by what the start had asked for: less of it, set or this PC's own figure, as the setting goes (8 GB at least), else other programs or a smaller file; and more
+    // where the engine says that it held too few experts. Before, a start at this PC's own 14 GB that did not get them was told to set 48, by what was free after its end.
+    const freemem = os.freemem, lacking = (words, free, ramGb, ram) => { os.freemem = () => free * 1e9; try { return advice(words, { settings: { ramGb }, ram }).says.replace("This PC did not give the engine the RAM it needed. ", ""); } finally { os.freemem = freemem; } };
+    const unmet = "memory allocation of 2147483648 bytes failed", orClose = "or close programs that hold RAM, and start again.", orOther = "Close programs that hold RAM, or choose a smaller file, and start again.";
+    assert.deepStrictEqual([lacking(unmet, 50, null, 14), lacking(unmet, 12, null, 14), lacking(unmet, 22, 20, 20), lacking(unmet, 12, 8, 8), lacking(unmet, 14, null, 2), lacking("RAM for 300 experts is too little: a batch needs room for two layers'", 14, null, 2)],
+        [`Set "RAM for experts" to 12 GB under Settings (it was 14 GB, this PC's own figure), ${orClose}`, `Set "RAM for experts" to 10 GB under Settings (it was 14 GB, this PC's own figure), ${orClose}`, `Set "RAM for experts" to 18 GB under Settings (it is 20 GB now), ${orClose}`,
+            orOther, orOther, `Set "RAM for experts" to 8 GB under Settings (it was 2 GB, this PC's own figure), ${orClose}`]);
     // The home folder in what the host logs is ~ (app/logs.mjs, `tilde`): its forms on Windows and Linux, another user's
     // folder of a longer name left as it is.
     assert.deepStrictEqual([tilde("at D:\\Home\\Ann\\Keyhole\\app\\x.mjs:3:4", "D:\\Home\\Ann"), tilde("file:///d:/home/ann/Keyhole", "D:\\Home\\Ann"), tilde("D:\\Home\\Anna\\x", "D:\\Home\\Ann"), tilde("/home/ann/x /home/anna", "/home/ann")],
@@ -402,6 +416,27 @@ try {
     assert.deepStrictEqual([fs.existsSync(lock), starts().length, (await post("/api/app/check")).status], [false, 0, 200]);
     fs.rmdirSync(log);
     if (logKept) fs.renameSync(log + ".kept", log);
+    // So does one whose engine is not there, as an antivirus leaves it: what to do, in a release's folder and in a clone. Before, the page said "the engine ended by
+    // itself, with status -1, and did not say why".
+    const program = engine[0], unpacked = path.join(home, "unpacked");
+    engine[0] = path.join(home, "gone", "keyhole-engine.exe");
+    await post("/api/app/start", { mode: "qwen", folder: work });
+    await until(s => s.app.phase === "ended" && /program/.test(s.app.why), "the start without an engine");
+    assert.deepStrictEqual([state.app.why, fs.existsSync(lock), starts().length], ["the engine's program is not there (not built). Build it: cargo build --release --manifest-path engine/Cargo.toml (docs/setup.md, step 5)", false, 0]);
+    for (const f of WINDOWS ? ["Keyhole.exe", "runtime/node.exe"] : ["Keyhole", "runtime/bin/node"]) { fs.mkdirSync(path.dirname(path.join(unpacked, f)), { recursive: true }); fs.writeFileSync(path.join(unpacked, f), ""); }
+    assert.deepStrictEqual([engineLack(path.join(unpacked, "bin", "keyhole-engine.exe"), unpacked).todo, engineLack(program, unpacked)], ["An antivirus may have taken it, or the folder was not unpacked whole: unpack the release over it again.", null]);
+    // And one that is there and does not start, held back or cut short: Windows refuses it at once, where Linux says so a moment later. The look at this PC says it of the
+    // engine, and not "spawn UNKNOWN" in place of every line.
+    engine[0] = path.join(home, "keyhole-engine.exe");
+    fs.writeFileSync(engine[0], "MZ, and no more");
+    await post("/api/app/start", { mode: "qwen", folder: work });
+    await until(s => s.app.phase === "ended" && /does not start/.test(s.app.why), "the start of a program that is none");
+    assert.match(state.app.why, /^the engine's program does not start \((UNKNOWN|EACCES)\)\. [^:]+ (not whole|as a program \(chmod \+x\)): build it again \(docs\/setup\.md, step 5\)$/);
+    assert.deepStrictEqual([fs.existsSync(lock), starts().length], [false, 0]);
+    for (let i = 0; i < 80 && state.app.checks?.lines?.find(l => l.what === "The engine")?.ok !== false; i++, await sleep(250)) await post("/api/app/check"); // one look at a time: one under way still had the other
+    assert.deepStrictEqual(state.app.checks.lines.filter(l => ["The engine", "The GPU", "The look"].includes(l.what)).map(l => [l.what, l.ok, l.says]), [["The engine", false, "there, and it does not start"]]);
+    engine[0] = program;
+    await post("/api/app/check");
     // And a failure that nothing caught (a promise rejected with no one waiting for it) is the log's line, not the app's
     // end: app/main.mjs turns that on (app/logs.mjs).
     const steadied = spawnSync(process.execPath, ["--input-type=module", "-e", `import { steady } from ${JSON.stringify(new URL("../logs.mjs", import.meta.url).href)}; steady(); `
@@ -427,6 +462,19 @@ try {
     await post("/api/app/settings", { set: { look: "dark" } });
     await until(s => !s.app.absent.length && !s.app.starts.qwen.error, "the folder back");
     await post("/api/app/settings", { set: { models: null } });
+    // A folder on a share that does not answer: a look at it holds the host for 21 s on Windows, and the page was told its settings, and looked so, at every click. One that took
+    // long stands for a while, until a person asks anew; any other is made each time, as above. (Here each look at that folder takes 0.3 s.)
+    const far = path.join(home, "far away"), real = fs.realpathSync.native, far1 = path.join(home, "far.json");
+    let looks = 0;
+    fs.mkdirSync(far);
+    fs.realpathSync.native = (p, ...rest) => { if (p === far) { looks++; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); } return real(p, ...rest); };
+    const share = store(far1);
+    share.set({ folder: far });
+    const setting = looks;
+    for (let i = 0; i < 5; i++) assert.deepStrictEqual(share.absent(), []);
+    fs.rmdirSync(far);
+    assert.deepStrictEqual([looks - setting, share.absent(), share.absent(true).map(a => a.key), looks - setting], [1, [], ["folder"], 2]);
+    fs.realpathSync.native = real;
     // The settings' file alone: the working folder and a LoRA adapter not there are kept too (a file of one's own was
     // already). A file that is damaged, of a later version, or that held a value refused, is kept as it was beside it
     // (the same copy at each read of the same file) before anything is written over it, and the page is told.
@@ -572,6 +620,20 @@ try {
     await sleep(300);
     assert.deepStrictEqual([fs.readdirSync(path.join(repo, "results", "cache", "rig.queue")), fs.existsSync(path.join(lock, "who")), starts().length], [[], true, 5]);
     fs.rmSync(lock, { recursive: true });
+    // What is switched off while the start waits, of the settings that a running engine takes at once, holds for the engine too, which was given them as they were when its
+    // start began: it is told as soon as it answers. Before, other devices were let in, and chats kept on the drive, with both switched off.
+    await post("/api/app/settings", { set: { lan: true, saved: true } });
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, "who"), "a benchmark, since 12:00:00: bash rig.sh bench 170 engine run\n");
+    await post("/api/app/start", { mode: "qwen-exact", folder: other });
+    await until(s => s.app.phase === "waiting", "the wait for the rig, again");
+    await post("/api/app/settings", { set: { lan: false, saved: false } });
+    fs.rmSync(lock, { recursive: true });
+    await until(s => s.app.phase === "ready" && s.status.ready && savedSaid().length && s.app.stale === false, "the engine told of both");
+    assert.deepStrictEqual([!!starts().at(-1).env.KEYHOLE_LAN_KEY, starts().at(-1).env.KEYHOLE_SAVED_GB, lanSaid().at(-1), savedSaid(), state.status.served.lan], [true, "20", { key: false, at: [] }, [{ gb: 0 }], null]);
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+    for (const f of [lanFile, savedFile]) fs.rmSync(f, { force: true });
     // A holder ended with all it had started, or with the PC, frees nothing. Its line names its process and when that
     // process began: one that has been gone for a while (10 s, 0.3 s here) loses its lock to the next waiter, and so does
     // one whose id another process has now (one that began at another time, as after a reboot); one that runs keeps it,
@@ -591,6 +653,25 @@ try {
         assert.deepStrictEqual([await take(repo, { gone: 300, signal: AbortSignal.timeout(1500) }), fs.existsSync(path.join(lock, "who"))], [null, true], `began ${when}`);
         fs.rmSync(lock, { recursive: true });
     }
+    // The lock's file open in another program for a moment as the rig is freed, one that lets nobody delete it meanwhile, as a backup does: it is freed all the same. Before,
+    // that threw, and the app whose engine had ended stayed at "Stopping" for good, every start refused.
+    if (WINDOWS) {
+        const rig8 = await take(repo, { gone: 300 }), reads = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${path.join(lock, "who")}', 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('open'); Start-Sleep -Milliseconds 250; $f.Close()`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+        await new Promise(done => reads.stdout.once("data", done));
+        rig8.release();
+        assert.strictEqual(fs.existsSync(lock), false);
+    }
+    // An engine's ends (engine/serve.mjs). Its watcher ends with it: at its next look a second later the id could be another process's, which it would have ended with the app.
+    const idles = ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], short = spawn(process.execPath, ["-e", "setTimeout(() => {}, 300)"], { stdio: "ignore", windowsHide: true }), guard = watched(short);
+    assert.deepStrictEqual([await new Promise(done => guard.on("exit", (code, sign) => done(code ?? sign))), short.exitCode], ["SIGTERM", 0]);
+    // A stop whose file cannot be written ends it all the same: it ran on, and the app stayed at "Stopping". So does one that it does not follow, and by more than SIGTERM, which
+    // Linux's engine takes as another word to stop: one that hung was never ended there.
+    const stays = spawn(process.execPath, idles, { stdio: "ignore", windowsHide: true }), its = new Promise(done => stays.on("exit", (code, sign) => done(code ?? sign)));
+    assert.strictEqual(await ask(stays, path.join(home, "no such folder", "x.stop"), its, 200), "SIGKILL");
+    // One that a signal ended says which (Linux short of memory: SIGKILL), and not a status of -1.
+    const shot = launchEngine({ root: repo, program: [process.execPath, ...idles, "--"], args: ["a.gguf"], env: process.env, rig: null, heard: () => {} });
+    shot.child.kill("SIGKILL");
+    assert.strictEqual(await shot.ended, "SIGKILL");
 
     // 7b. Settings. A further switch is a KEYHOLE_ variable the scripts or the engine know, with a value of plain
     // characters: nothing of the system's (PATH, NODE_OPTIONS, a loader's), nothing a control sets, nothing that a
@@ -684,12 +765,22 @@ try {
     fs.writeFileSync(path.join(shelf, two, "mine.txt"), "x");
     await until(s => s.app.saved.chats === 2, "the chats kept to be counted");
     assert.deepStrictEqual(state.app.saved, { chats: 2, bytes: 14750 });
+    await post("/api/app/settings", { set: { port: free - 1 } }); // another port for the next start: the engine that runs is asked where it is
     await post("/api/delete", { id: one });
     await until(s => s.app.saved.chats === 1, "the deleted chat to leave the drive");
+    await post("/api/app/settings", { set: { port: free } });
     assert.deepStrictEqual([savedSaid(), fs.existsSync(path.join(shelf, one)), state.app.saved.bytes], [[{ gb: 20 }, { gb: 50 }, { chat: one }], false, 5150]);
     await post("/api/app/settings", { set: { saved: false, savedGb: null } });
     await until(s => savedSaid().length === 4 && s.app.saved.bytes === 0 && s.app.stale === false, "what was kept to go");
     assert.deepStrictEqual([savedSaid().at(-1), fs.readdirSync(shelf), fs.readdirSync(path.join(shelf, two)), starts().length], [{ gb: 0 }, [two], ["mine.txt"], begun]);
+    // A count under way as what it counts is deleted does not stand: the page went on saying that chats were kept (and this check failed now and then).
+    const many = path.join(home, "many"), shelves = savedChats({ folder: many, tell: () => {} });
+    for (let i = 0; i < 150; i++) { fs.mkdirSync(path.join(many, `chat-${i}`), { recursive: true }); for (const name of ["rows", "index"]) fs.writeFileSync(path.join(many, `chat-${i}`, name), "xxxx"); }
+    const counting = shelves.look();
+    await sleep(8);
+    await shelves.empty();
+    await counting;
+    assert.deepStrictEqual([shelves.view(), fs.existsSync(many)], [{ chats: 0, bytes: 0 }, false]);
     await post("/api/app/settings", { set: { ramGb: null, vision: null } }); // changed while it runs: said to take effect at the next start
     await until(s => s.app.stale === true, "the settings to be said changed since the start");
     await post("/api/app/restart", { mode: "qwen", folder: other });
@@ -738,12 +829,24 @@ try {
     if (WINDOWS) assert.deepStrictEqual([named["Other programs on the GPU"].ok, named["Other programs on the GPU"].says], ["optional", "node 1907 MB"]);
     // No Vulkan GPU: said, with what to install; the CPU's path still said.
     process.env.FAKE_GPU = JSON.stringify({ error: "no Vulkan loader was found", simd: "avx2" });
+    // Poppler, where the model's Read looks for it: on the PATH, and unpacked into tools/poppler as docs/setup.md has it, which the app puts there. Before, the line said "not
+    // there" of one on the PATH, and was fine with one in tools/poppler that Read did not find.
+    const pdfs = WINDOWS ? path.join(repo, "tools", "poppler", "poppler-26.09.0", "Library", "bin") : bin;
+    fs.mkdirSync(pdfs, { recursive: true });
+    fs.writeFileSync(path.join(pdfs, WINDOWS ? "pdftoppm.exe" : "pdftoppm"), "", { mode: 0o755 });
+    held(spawnSync(process.execPath, ["-e", ""]).pid, mine7); // a holder that has ended: the next start clears its lock, and the line no longer says that a start waits for it
     await post("/api/app/check");
     await until(s => s.app.checks?.lines && !s.app.checks.busy && s.app.checks.lines.some(l => l.what === "The GPU" && l.ok === false), "the look without a GPU");
     delete process.env.FAKE_GPU;
     const noGpu = Object.fromEntries(state.app.checks.lines.map(l => [l.what, l]));
     assert.deepStrictEqual([noGpu["The GPU"].says, /^Install or update the GPU's driver|^Install the GPU's Vulkan driver/.test(noGpu["The GPU"].todo), noGpu["The CPU"].says],
         ["no Vulkan GPU found: no Vulkan loader was found", true, "AVX2, no AVX-512: the experts in RAM are computed on the AVX2 path"]);
+    assert.deepStrictEqual([noGpu["Poppler"].ok, process.env.PATH.split(path.delimiter).filter(dir => dir === pdfs).length, noGpu["The rig"].says], [true, 1, "free"]);
+    held(process.pid, mine7); // and one that runs is told as everywhere, without the milliseconds in which it began
+    await post("/api/app/check");
+    await until(s => !s.app.checks.busy && s.app.checks.lines.some(l => l.what === "The rig" && l.says !== "free"), "the look while the rig is held");
+    assert.strictEqual(state.app.checks.lines.find(l => l.what === "The rig").says, `held by: owner, since 12:00:00: serve (process ${process.pid})`);
+    fs.rmSync(lock, { recursive: true });
     if (process.platform === "win32") assert.match(named["GPU timeouts"].says, /^(none logged by Windows|\d+ logged by Windows|Windows' log could not)/);
     assert.strictEqual(named["The model files"].todo, "Download one on the Models page, or choose there the folder your model files are in.");
     // The model's file: no load has said what the drive gave it yet (the scripted engine says it only with FAKE_DRIVE);
@@ -771,6 +874,20 @@ try {
     await post("/api/app/start", { mode: "qwen", effort: "max", context: 65536, folder: other });
     await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
     assert.deepStrictEqual(state.app.claude.open, false);
+    // A terminal that cannot be started was never open: the page is told, and the chat goes on. Before, it stayed "open": no message was sent any more, and the app, closed,
+    // waited for it for good with the engine running.
+    noTerminal = true;
+    assert.deepStrictEqual([await post("/api/app/claude"), await post("/api/send", { text: "no terminal" })], [{ status: 409, error: "its terminal did not start (ENOENT)" }, { status: 200 }]);
+    noTerminal = false;
+    await until(s => !s.busy && !s.app.claude.open && s.chat.items.at(-2)?.text === "no terminal", "the reply");
+    // Linux's terminals: $TERMINAL, by its name or its path, is started as that one wants it where it is one of those known, else with -e.
+    if (!WINDOWS) {
+        const noted = path.join(home, "terminal.txt"), begun = TERMINAL => new Promise(done => linuxTerminal({ starter: "/bin/bash", script: "/k/code.sh", effort: "high", folder: work, env: { PATH: bin, TERMINAL } }).on("exit", () => done(fs.readFileSync(noted, "utf8").trim().split("\n").join(" "))));
+        for (const name of ["gnome-terminal", "another"]) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$@" > "${noted}"\n`, { mode: 0o755 });
+        const its = "--wait --title=Keyhole - Claude Code -- /bin/bash /k/code.sh --effort high";
+        assert.deepStrictEqual([await begun("gnome-terminal"), await begun(path.join(bin, "gnome-terminal")), await begun("another")], [its, its, "-e /bin/bash /k/code.sh --effort high"]);
+        for (const name of ["gnome-terminal", "another"]) fs.rmSync(path.join(bin, name));
+    }
     process.env.KEYHOLE_MCP = "inherited"; // the app's own environment names a server, and its setting names none: Claude Code gets none
     const claude = async () => {
         for (const file of [claudeSaw, claudeSaw + ".done"]) fs.rmSync(file, { force: true });
@@ -780,7 +897,9 @@ try {
         return JSON.parse(fs.readFileSync(claudeSaw, "utf8"));
     };
     const closed = async () => { fs.writeFileSync(claudeSaw + ".done", ""); await until(s => !s.app.claude.open, "Claude Code's terminal to close"); };
+    await post("/api/app/settings", { set: { port: free - 1 } }); // and so is Claude Code
     let saw = await claude();
+    await post("/api/app/settings", { set: { port: free } });
     delete process.env.KEYHOLE_MCP;
     assert.deepStrictEqual([saw.cwd, saw.env.ANTHROPIC_BASE_URL, saw.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, saw.env.KEYHOLE_MCP, saw.args.slice(0, 3), saw.args.at(-2), saw.args.at(-1)],
         [fs.realpathSync(other), `http://127.0.0.1:${free}`, "16384", undefined, ["--bare", "--model", "keyhole"], "--effort", "max"]);
@@ -835,6 +954,14 @@ try {
     assert.deepStrictEqual(pasted, { status: 200, added: [{ name: "pasted", replaced: false }], refused: [{ name: "keyhole", why: "the name keyhole is the app's own: name the server otherwise" }] });
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(ownFile, "utf8")).mcpServers.pasted, { type: "stdio", command: "node", args: ["server.js"] }); // autoApprove is not kept: every call is asked
     assert.strictEqual((await post("/api/mcp/paste", { text: "{}" })).status, 400);
+    // A list that cannot be read (a comma too many, after an edit by hand) is not written over by the next server added: it holds
+    // the only copy of the others and of their keys. The refusal quotes none of it.
+    const wholeList = fs.readFileSync(ownFile, "utf8"), badList = wholeList.trimEnd().replace(/\}$/, ",}");
+    fs.writeFileSync(ownFile, badList);
+    for (const [route, body] of [["save", { server: { name: "own3", kind: "stdio", command: "node" } }], ["paste", { text: '{"mcpServers": {"own3": {"command": "node"}}}' }], ["remove", { name: "pasted" }]])
+        assert.deepStrictEqual(await post("/api/mcp/" + route, body), { status: 409, error: `the app's own list of MCP servers could not be read, and a change would write over it: mend ${ownFile}, or move it away, and try again` }, route);
+    assert.strictEqual(fs.readFileSync(ownFile, "utf8"), badList);
+    fs.writeFileSync(ownFile, wholeList);
     // A message with servers switched on: their tools offered; switched off, the server ends at once.
     await post("/api/send", { text: "with servers" });
     await until(s => !s.busy && s.chat.items.at(-2)?.text === "with servers", "the reply");
@@ -856,6 +983,146 @@ try {
     assert.ok(again !== served && alive1(again), "started again when switched on again");
     await post("/api/app/stop");
     await until(s => s.app.phase === "idle", "the stop");
+    // 7f. A restart for another folder while a reply's call runs: the reply is stopped with the engine and ends whole in its
+    // own conversation, here with a call that takes longer to end than the engine does. Only then do the tools go to the other
+    // folder, with a new conversation that holds nothing yet.
+    {
+        const { TOOLS } = await import("../tools/index.mjs"), was = TOOLS.Read.run, late = "1\tread late\n";
+        const offers = (process.env.FAKE_TOOLS = path.join(home, "tools.jsonl")), offered = () => fs.readFileSync(offers, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        process.env.FAKE_DEMO = "1"; // the scripted engine's first reply calls Read
+        try {
+            await post("/api/app/start", { mode: "qwen", context: 32768, folder: other });
+            await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+            // The tools Show and Skill are "taken at the next message": switched while a call of a reply runs, they stand as they were
+            // in the reply's next request, or the engine would read all of the conversation again in the middle of it.
+            let goOn = null;
+            const skill = path.join(other, ".claude", "skills", "page-style");
+            fs.mkdirSync(skill, { recursive: true });
+            fs.writeFileSync(path.join(skill, "SKILL.md"), "---\nname: page-style\ndescription: How pages look here.\n---\nUse teal headings.\n");
+            TOOLS.Read.run = () => new Promise(done => (goOn = done));
+            await post("/api/send", { text: "a switch for the look, first" });
+            await until(s => s.chat.items.at(-1)?.state === "running" && goOn, "the reply's call to run");
+            await post("/api/app/settings", { set: { showPreview: false, pickSkills: true } });
+            goOn("1\tread\n");
+            await until(s => s.chat.items.some(i => i.state === "asking"), "the next reply's question");
+            await post("/api/stop");
+            await until(s => !s.busy, "the stop");
+            await post("/api/send", { text: "once more" });
+            await until(s => s.chat.items.some(i => i.state === "asking"), "the question of the next message's reply");
+            await post("/api/stop");
+            await until(s => !s.busy, "the second stop");
+            const [before, during, next] = offered().slice(-3), has = ([tools, system]) => [tools.includes("Show"), tools.includes("Skill"), system.includes("Show puts one there"), system.includes("  page-style: How pages look here.\n"), system.includes(`Your working folder is ${fs.realpathSync(other)} `)];
+            assert.deepStrictEqual([during, has(before), has(next)], [before, [true, false, true, false, true], [false, true, false, true, true]]);
+            await post("/api/app/settings", { set: { showPreview: null, pickSkills: null } });
+            await post("/api/app/restart", { mode: "qwen", context: 32768, folder: other }); // its script from the start
+            await until(s => s.app.phase === "stopping" || s.app.phase === "starting", "the restart");
+            await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer again");
+            TOOLS.Read.run = (a, env) => new Promise(done => env.signal.addEventListener("abort", () => setTimeout(done, 1500, late)));
+            await post("/api/send", { text: "a switch for the look" });
+            await until(s => s.chat.items.at(-1)?.state === "running", "the reply's call to run");
+            const { id } = state.chat;
+            await post("/api/app/restart", { mode: "qwen", context: 32768, folder: work });
+            await until(s => s.folder === fs.realpathSync(work) && s.app.phase === "ready" && s.status.ready && !s.busy, "the engine and the tools in the other folder");
+            const held = JSON.parse(fs.readFileSync(path.join(home, "chats", id + ".json"), "utf8"));
+            assert.deepStrictEqual([held.items.slice(-2).map(i => i.result ?? i.text), held.messages.at(-1).content[0].content, held.folder, state.chat.items, state.chat.folder, state.chats.filter(c => !c.title)],
+                [[late, "Stopped."], late, fs.realpathSync(other), [], fs.realpathSync(work), []]);
+        } finally {
+            TOOLS.Read.run = was;
+            for (const name of ["FAKE_DEMO", "FAKE_TOOLS"]) delete process.env[name];
+        }
+        await post("/api/app/stop");
+        await until(s => s.app.phase === "idle", "the stop");
+    }
+
+    // 7f. An engine that ends by itself and a restart asked for before its process is gone (on Windows, whose list of processes the app looks through then: a tenth of a
+    // second and more): the restart waits for that and is the start that counts. Before, the end of the one before it was told as its own: "stopped by itself", with the
+    // new engine running, no Stop on the page and every start refused.
+    process.env.FAKE_END_MS = "300";
+    await post("/api/app/start", { mode: "qwen", context: 32768, folder: other });
+    for (const t = Date.now(); Date.now() - t < 20000 && !(s => s.includes("the device was lost") && s.includes("error: the engine has ended"))(fs.readFileSync(log, "utf8"));) await sleep(2);
+    delete process.env.FAKE_END_MS;
+    await post("/api/app/restart", { mode: "qwen", context: 65536, folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.context === 65536, "the engine started after the one that ended");
+    await sleep(400);
+    assert.deepStrictEqual([state.app.phase, state.app.why, alive(starts().at(-1).pid), starts().at(-1).env.KEYHOLE_CTX], ["ready", "", true, "65536"]);
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+    // An engine that ends with Faster reading on before that has worked here is started again without it, but not where the settings cannot be written, which would have it on
+    // again: its end is told then as any other. Before, the app stayed at "Loading the model" for good, with no engine.
+    Object.assign(process.env, { FAKE_BREAK16: "load", FAKE_LOAD_MS: "2000" });
+    await post("/api/app/start", { mode: "qwen4-35b-exact", context: 32768, folder: other });
+    await until(s => s.app.phase === "loading", "the load that will end");
+    refusing = true;
+    await until(s => s.app.phase === "ended", "its end told");
+    refusing = false;
+    delete process.env.FAKE_BREAK16;
+    process.env.FAKE_LOAD_MS = "300";
+    assert.deepStrictEqual([starts().at(-1).env.KEYHOLE_READ16, settings.get().faster, /and did not say why/.test(state.app.why)], ["1", true, true]);
+    // One started again so keeps the effort chosen while the first loaded; it went back to the one before, in the settings too.
+    Object.assign(process.env, { FAKE_BREAK16: "load", FAKE_LOAD_MS: "2000" });
+    await post("/api/app/start", { mode: "qwen4-35b-exact", effort: "high", effortFor: "qwen4-35b-exact", context: 32768, folder: other });
+    await until(s => s.app.phase === "loading", "the load that will end, again");
+    await post("/api/app/settings", { set: { effort: "low", effortFor: "qwen4-35b-exact" } });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine in its place");
+    delete process.env.FAKE_BREAK16;
+    process.env.FAKE_LOAD_MS = "300";
+    assert.deepStrictEqual([settings.get().effort, state.effort, state.app.ran.thinks, settings.get().faster], ["low", "low", "low", false]);
+    await post("/api/app/settings", { set: { faster: null } });
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+    // Stop, pressed as a restart waits for its engine's end, is the last word: before, the restart's engine was started all the same.
+    process.env.FAKE_SAVES = "m3k2af9x-1a2b3c4d"; // it writes a chat as it ends: half a second, in which Stop comes
+    await post("/api/app/start", { mode: "qwen-exact", context: 32768, folder: other });
+    await until(s => s.app.phase === "ready", "the engine to be restarted");
+    delete process.env.FAKE_SAVES;
+    const ran7 = starts().length;
+    await post("/api/app/restart", { mode: "qwen", context: 65536, folder: other });
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop after the restart");
+    await sleep(700);
+    assert.deepStrictEqual([state.app.phase, starts().length], ["idle", ran7]);
+    // A chat deleted while the engine, asked to stop, still writes it to the drive goes once that engine has ended: what was kept of it stayed there, its words among it.
+    process.env.FAKE_SAVES = "m3k2af9z-1a2b3c4d";
+    await post("/api/app/settings", { set: { saved: true } });
+    await post("/api/app/start", { mode: "qwen-exact", context: 32768, folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine that keeps chats");
+    await post("/api/app/stop");
+    assert.deepStrictEqual(await post("/api/delete", { id: process.env.FAKE_SAVES }), { status: 200 });
+    await until(s => s.app.phase === "idle", "its end");
+    assert.deepStrictEqual([starts().at(-1).env.KEYHOLE_SAVED_GB, fs.existsSync(path.join(path.dirname(settings.file), "saved", process.env.FAKE_SAVES))], ["20", false]);
+    delete process.env.FAKE_SAVES;
+    await post("/api/app/settings", { set: { saved: false } });
+    // And a start made while the app still looks for the reset behind the end before it: that reset is told at this start. Before, at the one after, and in its log.
+    process.env.FAKE_END_MS = "1500"; // the host looks twice a second whether it answers
+    await post("/api/app/start", { mode: "qwen", context: 32768, folder: other });
+    await until(s => s.app.phase === "ready", "the engine that will end");
+    windowsLog.Application = report({ at: Date.now(), id: "a-reset-and-a-quick-start" });
+    let read = null;
+    logsRead = new Promise(done => (read = done));
+    await until(s => s.app.phase === "ended", "its end");
+    delete process.env.FAKE_END_MS;
+    await sleep(100); // the look has begun, and waits
+    await post("/api/app/start", { mode: "qwen", context: 65536, folder: other });
+    read();
+    await until(s => s.app.phase === "ready" && s.app.ran.context === 65536, "the quick start");
+    [windowsLog.Application, logsRead] = ["", null];
+    assert.deepStrictEqual([state.app.reset.when, state.app.reset.list.map(r => r.ids), /^app: Windows reset the GPU at /.test(fs.readFileSync(log, "utf8"))], ["start", [["a-reset-and-a-quick-start"]], true]);
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+
+    // A model file that is being measured is not deleted under it, as one that the engine runs is not: 32 GB were gone, and the measurement with them. Nor does the app read files
+    // for their release meanwhile, which a measurement would feel.
+    const measuring = path.join(home, "measured models"), iq4s = Object.fromEntries(Object.entries(MODEL_FILES).filter(([name]) => /UD-IQ4_XS/.test(name)));
+    sparse(measuring, iq4s);
+    process.env.FAKE_RUN_HOLD = "write"; // its reply stands still until it is stopped
+    await post("/api/app/settings", { set: { models: measuring } });
+    assert.deepStrictEqual(await post("/api/app/bench", { word: "qwen4-35b-iq4xs" }), { status: 200 });
+    await until(s => s.app.bench?.job?.state === "writing", "the measurement's reply");
+    assert.deepStrictEqual([await post("/api/app/delete", { file: "Qwen4-35B-A3B-UD-IQ4_XS" }), Object.keys(iq4s).every(f => fs.existsSync(path.join(measuring, f)))], [{ status: 409, error: "the engine may read this file: stop it first" }, true]);
+    await post("/api/app/bench-stop");
+    await until(s => s.app.bench.job.state === "stopped", "the measurement stopped");
+    delete process.env.FAKE_RUN_HOLD;
+    await post("/api/app/settings", { set: { models: null } });
 
     // 8. The host ends (its window closed): the engine is stopped and the rig free before it has ended.
     await post("/api/app/start", { mode: "qwen", folder: work });
@@ -863,12 +1130,15 @@ try {
     assert.strictEqual(state.folder, fs.realpathSync(work));
     for (let i = 0; i < 100 && alive1(again); i++) await sleep(50);
     assert.strictEqual(alive1(again), false, "the MCP server ended when the folder changed");
-    const last = starts().at(-1);
+    // A restart asked for just before goes no further: its engine was started as the app ended, and killed with it in its load, the rig's lock left behind.
+    const last = starts().at(-1), had = starts().length;
+    await post("/api/app/restart", { mode: "qwen", context: 65536, folder: work });
     t0 = Date.now();
     host.quit();
     await host.ended;
     const quit = Date.now() - t0;
-    assert.deepStrictEqual([alive(last.pid), fs.existsSync(lock)], [false, false]);
+    await sleep(1000); // the app's process is there for 1.5 s more (app/main.mjs)
+    assert.deepStrictEqual([alive(last.pid), fs.existsSync(lock), starts().length], [false, false, had]);
     if (process.platform === "win32") { // Linux: the look by signal above is the whole of it
         const left = spawnSync("tasklist", ["/FI", `PID eq ${last.pid}`, "/NH"], { encoding: "utf8" }).stdout;
         assert.ok(!left.includes(String(last.pid)), "the engine's process is gone");

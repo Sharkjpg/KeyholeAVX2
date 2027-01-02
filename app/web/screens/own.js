@@ -70,16 +70,21 @@ export function ownRows(app, file, again, gone) {
         open && edit(set, choose, save, forget, file)];
 }
 
+let refused = { id: "", says: "", phase: "" }; // why a file was not taken off the list, in its panel, while the engine is as it was then: it is the one that runs
 /** The Models screen's panel of a file of one's own, as a file of the list has one (models-detail.js): what it is, where it lies, and how it fits this PC.
- *  `start()`: the Start page with it chosen; `gone()`: it was taken off the list. */
-export function ownPanel(app, file, start, gone) {
-    const fact = (what, ...says) => [el("dt", {}, what), el("dd", {}, says)], fit = app.fits?.byFile?.[file.id], lacks = app.starts?.[file.id]?.error;
-    const forget = async () => { const answer = await post("/api/app/own-delete", { id: file.own.id }); wrong = answer.status === 200 ? "" : `${answer.error}.`; gone(); };
+ *  `start()`: the Start page with it chosen; `asked(off)`: it was to be taken off the list, and is off it or not. */
+export function ownPanel(app, file, start, asked) {
+    const fact = (what, ...says) => [el("dt", {}, what), el("dd", {}, says)], fit = app.fits?.byFile?.[file.id], lacks = app.starts?.[file.id]?.error, no = refused.id === file.id && refused.phase === app.phase && refused.says;
+    const forget = async () => {
+        const answer = await post("/api/app/own-delete", { id: file.own.id }), off = answer.status === 200;
+        refused = { id: file.id, says: off ? "" : `${answer.error}.`, phase: app.phase };
+        asked(off);
+    };
     return el("aside", { class: "file-panel", "data-panel": file.id, "aria-label": `${file.name}: its state and what can be done` },
         el("div", { class: "file-panel-head" }, el("span", { class: "panel-kind" }, file.family || "Your file"), el("h2", {}, file.name)),
         el("div", { class: "panel-do" }, el("button", { type: "button", class: "btn primary", "data-name": "own-start", disabled: !file.here, title: "To the Start page, with this file chosen", onclick: start }, "Start…"),
             el("span", { class: "file-tools" }, el("button", { type: "button", class: "btn small quiet", "data-name": "own-remove", title: "Take it off this list. The file itself stays where it is", onclick: forget }, "Remove from the list"))),
-        (wrong || lacks) && el("p", { class: "file-said small bad-words" }, wrong || `${lacks}.`),
+        (no || lacks) && el("p", { class: "file-said small bad-words" }, no || `${lacks}.`),
         isWhole(file.fit) ? wholeBlock(fit ?? {}, app.pc?.gpu) : fitBlock(file, fit),
         el("dl", { class: "panel-facts" },
             file.size > 0 && fact("Size on disk", el("span", { class: "num" }, gb(file.size))),

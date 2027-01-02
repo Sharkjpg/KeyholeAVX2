@@ -27,6 +27,7 @@ function brief(app, m, entry, item, on) {
     if (entry.checking) return words("being checked", "faint");
     if (made) return words(made.state === "waiting" ? "waiting for the rig" : made.state === "checking" ? `checking ${percent(made.got, made.of)}` : "making…");
     if (job?.state === "checking") return words(`checking ${percent(job.got, job.of)}`);
+    if (job?.state === "error" && job.bad?.length) return words("damaged", "bad-words"); // by its check: the panel says which part
     if (item?.here && !item.older) return el("span", { class: "file-brief here" }, el("i", { class: "check-sign fine", "aria-hidden": "true" }), "here");
     if (job?.state === "queued") return words(job.place > 1 ? `queued, ${job.place - 1} before it` : "queued, next");
     if (job && ["starting", "downloading"].includes(job.state)) {
@@ -91,7 +92,7 @@ export function table(app, m, ui, on) {
                     picks?.begin === entry.id && !picks.least.length && el("span", { class: "tag good" }, "best here"), picks?.fastest === entry.id && el("span", { class: "tag good" }, "fastest")), el("span", { class: "file-says" }, entry.says || entry.family)) : el("b", {}, short(m, entry.id)),
                 release(entry, item) && el("span", { class: "tag version" }, entry.version),
                 app.fits?.fastest === entry.id && el("span", { class: "tag good" }, "fastest"), app.fits?.nearest === entry.id && el("span", { class: "tag good" }, "nearest 8-bit"))),
-            el("td", { class: "file-size num" }, gb(item?.size ?? 0)),
+            el("td", { class: "file-size num" }, item?.size > 0 ? gb(item.size) : "–"), // of one's own, the engine says it once it has looked at the file
             nears && el("td", { class: "file-near" }, nearCell(entry, scores)),
             el("td", { class: "file-fit" }, inVram || isWhole(by[entry.id]) ? vramCell(by[entry.id] ?? {}, app.pc?.gpu) : ramCell(by[entry.id], whole)),
             el("td", { class: "file-do" }, brief(app, m, entry, item, on)));

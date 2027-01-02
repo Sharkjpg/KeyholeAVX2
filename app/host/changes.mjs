@@ -12,7 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { WINDOWS, fail, file, fold, slash, sum, under } from "../common.mjs";
-import { locate, writable } from "../tools/files.mjs";
+import { atomic, locate, writable } from "../tools/files.mjs";
 import { counts, linesOf } from "../web/diff.js";
 
 /** Bytes of a file's text kept before and after a change, and shown in the pane. */
@@ -51,8 +51,9 @@ export function changes(h, { tell, chats }) {
         list().push({ ...r, at: Date.now(), ...(r.after !== undefined && { lines: linesOf(r.after).length }), ...(known && counts(r.before, r.after)), ...(same && { before: undefined, same: true }) });
         told();
     }
-    /** The file as `text` (null: no file). */
-    const put = (target, text) => (text === null ? fs.rmSync(target, { force: true }) : fs.writeFileSync(target, text));
+    /** The file as `text` (null: no file), in one step as Edit writes (tools/files.mjs, `atomic`): written in place, one on a
+     *  drive that was full was cut short, the person's own text with it. */
+    const put = (target, text) => (text === null ? fs.rmSync(target, { force: true }) : atomic(target, text));
     /** The note the model gets with the person's next message, in place of an earlier one about the same file and kind; `call`:
      *  the call of the model's it is about, if it is about one. */
     const tellModel = (key, words, call) => { h.notes = h.notes.filter(note => !note.text.startsWith(key)); h.notes.push({ text: key + words, call }); };
@@ -71,8 +72,9 @@ export function changes(h, { tell, chats }) {
     /** What a file holds, as `chat.saw` keeps it: its digest, or of one over KEEP bytes its size and time; "" for none. */
     const state = target => { try { const { size, mtimeMs } = fs.statSync(target); return size > KEEP ? `${size} ${mtimeMs}` : sum(fs.readFileSync(target)); } catch { return ""; } };
     /** Whether a file is not as the model last read or wrote it in this conversation: changed by the person, a command or
-     *  another program. False for one that it has done neither with. */
-    const stale = target => { const was = h.chat.saw?.[fold(target)]; return was !== undefined && was !== state(target); };
+     *  another program. False for one that it has done neither with, and for one that is gone, which holds nothing that a
+     *  write could take away and that could be read first. */
+    const stale = target => { const was = h.chat.saw?.[fold(target)], now = was !== undefined && state(target); return !!now && now !== was; };
 
     /** Before a call of the model's runs: the file it names by its path in the folder (`file`, by which the page opens it)
      *  and, for a write or an edit, its text as it is (null: no file; undefined: too large, or not text). A write or an
@@ -199,7 +201,7 @@ export function changes(h, { tell, chats }) {
         if (was === undefined) throw fail(400, `${rel} is not text of at most 1 MB`);
         const out = was?.match(/\r?\n/)?.[0] === "\r\n" ? text.replace(/\r?\n/g, "\r\n") : text;
         if (out === was) return { done: true, sum: now };
-        fs.writeFileSync(target, out);
+        put(target, out);
         const written = Buffer.from(out);
         record({ id: `you_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`, by: "you", what: "Save", path: target, before: was, after: out, sum: sum(written), size: written.length });
         tellModel(`[The user changed ${rel} `, "themselves, in the app: read it again before you change it.]");

@@ -24,8 +24,6 @@ import { isWhole, wholeSpread } from "./whole.js";
 let draft = null, effortFor = "", wide = { folder: "", why: "" }, said = "", begun = false, choosing = false, drawnFor = [];
 /** The start chosen here, by its mode's word: the Settings screen folds away the settings its engine does not take. */
 export const chosenWord = () => draft?.mode ?? page.state.app?.chosen ?? page.state.app?.settings.mode;
-/** The Start page again over a running engine, with Restart with these (the Settings screen's way back to it). */
-export const restartWith = () => { choosing = true; drawnFor = []; };
 /** The engine started again at once with the settings as they are now, and the choices the Start page would offer (the
  *  mode, effort, context and folder of the settings): what the notice of changed settings and the card for other
  *  programs offer, where nothing else is to be chosen. */
@@ -33,16 +31,17 @@ export const restartNow = app => {
     const s = app.settings ?? {};
     return post("/api/app/restart", { mode: s.mode, effort: s.effort, effortFor: s.effortFor, context: s.context, folder: s.folder || page.state.folder });
 };
-/** A setting's value as the notice of changed settings says it. */
-const shown = (c, v) => v == null || v === "" ? "default" : typeof v === "boolean" ? (v ? "on" : "off")
+/** A setting's value as the notice of changed settings says it: a number with its fraction, and a port without a comma (`plain`, app/settings.mjs), as in its row. */
+const shown = (app, c, v) => v == null || v === "" ? "default" : typeof v === "boolean" ? (v ? "on" : "off")
     : Array.isArray(v) ? (v.length ? v.map(x => (x && typeof x === "object" && x.name ? `${x.name}=${x.value}` : String(x))).join(", ") : "none")
-    : typeof v === "number" ? `${number(v)}${c.unit ? ` ${c.unit}` : ""}` : String(v);
+    : typeof v === "number" ? `${app.schema?.find(i => i.key === c.key)?.plain ? v : v.toLocaleString("en-US")}${c.unit ? ` ${c.unit}` : ""}` : String(v);
 /** Settings changed since the engine that runs was started (the app's `stale`): which, from what to what (`changed`), and
  *  Restart now, which takes them with the same model and mode. */
 export const changedNotice = app => el("p", { class: "notice calm", "data-name": "changed" },
-    app.changed?.length ? ["Changed since this engine started: ", app.changed.map((c, i) => [i ? "; " : "", el("b", {}, c.label), `: ${shown(c, c.from)} → ${shown(c, c.to)}`]), ". "]
+    app.changed?.length ? ["Changed since this engine started: ", app.changed.map((c, i) => [i ? "; " : "", el("b", {}, c.label), `: ${shown(app, c, c.from)} → ${shown(app, c, c.to)}`]), ". "]
         : "Settings changed since this engine started. ",
     el("button", { type: "button", class: "link", "data-name": "restart-now", onclick: () => restartNow(app) }, "Restart now"), " to take them.");
+let taken = ""; // the settings' effort as the choices here took it last: it changes beside Send too, while the engine runs (ui/composer.js)
 let logOpen = false; // the log's last lines, folded until opened; kept open across the screen's drawings
 const running = app => ["waiting", "starting", "loading", "ready"].includes(app.phase);
 /** The contexts a mode has, as the app says (app/settings.mjs, `contexts`); and those a start of it takes: of a model that lies whole in VRAM the ones that this PC's
@@ -94,7 +93,6 @@ const SAYS = {
 const when = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 /** The GPU's resets that Windows logged (app/resets.mjs), each with its time to the second. */
 const resetWords = list => list.map(r => `${new Date(r.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}: ${r.words} (${r.how})`).join("; ");
-const range = ns => (ns.length > 1 && Math.min(...ns) !== Math.max(...ns) ? `${number(Math.min(...ns))} to ${number(Math.max(...ns))}` : number(ns[0]));
 /** This PC's last load under a mode and context, else its last load of all, else none. */
 const lastLoad = (app, mode, context) => app.loads?.[`${mode} ${context}`] ?? Object.values(app.loads ?? {}).sort((a, b) => b.when - a.when)[0] ?? null;
 
@@ -136,16 +134,16 @@ function spread(app) {
     if (vram == null) return el("p", { class: "spread-source", "data-name": "spread" }, file?.own ? "Where its experts sit shows at its first start on this PC." : app.pc?.ram ? "Where the experts sit is reckoned once this PC's GPU is read; a start says it." : "Where the experts sit shows once this PC is read.");
     // A full context's keys take back from VRAM what the reckoning says (the engine's own count where a load said one).
     const back = f.lacks != null && f.loaded != null ? Math.max(0, f.loaded - (total - f.lacks)) : 0, stay = Math.min(vram, live?.stay ?? Math.max(0, vram - back));
-    // Past 131,072 a 35B start's old keys and values take `pool` GB of the RAM locked before any expert (app/fit.mjs); a
-    // file whose layers' experts differ is started with each kept at its own size where whole slots do not hold them.
-    const gbRam = app.settings.ramGb ?? f.ram, bytesRam = gbRam ? (gbRam - (f.pool ?? 0)) * 1e9 : 0;
-    const own = !!(gbRam && file?.fit?.sizes && f.lacks != null && (f.atOnce || F.ramHolds(file.fit, bytesRam, false) < f.lacks));
+    const gbRam = app.settings.ramGb ?? f.ram, { own = false, holds: reckoned = 0 } = gbRam && file?.fit ? F.inRam(file.fit, f, gbRam) : {};
     // The running load's RAM is what its start asked for: another amount set since is reckoned, as before a start.
-    const other = !!live && !!app.changed?.some(c => c.key === "ramGb"), holds = live && !other ? live.ram : gbRam && file?.fit ? (f.atOnce ? F.holdsEvenly(file.fit, bytesRam) : F.ramHolds(file.fit, bytesRam, own)) : 0;
+    const other = !!live && !!app.changed?.some(c => c.key === "ramGb"), holds = live && !other ? live.ram : reckoned;
     const ram = Math.max(0, Math.min(holds, total - vram)), ssd = total - vram - ram, ssdFull = total - stay - Math.max(0, Math.min(holds, total - stay));
+    // Whether a token reads the drive. app/fit.mjs says it of this PC's own figure for the RAM; with another one set, and of a load, these counts do.
+    const set = app.settings.ramGb != null && app.settings.ramGb !== f.ram, counted = !!live || set, loads = !!live || !(f.short > 0 || f.more > 0), fits = counted ? ssdFull === 0 : f.fits;
+    const nearly = !fits && (set && f.atOnce ? vram / total + holds / (total + (file.fit.head?.experts ?? 0)) >= 0.9 : !!f.nearly); // the share held that app/fit/nemochonk.mjs takes for it
     const share = n => `${Math.max(0, Math.min(100, (100 * n * part) / total)).toFixed(2)}%`, k = `${number(ctx / 1024)}k`;
     const item = (key, name, n, more) => el("span", { "data-tier": key }, el("i", { class: `key ${key}`, "aria-hidden": "true" }), `${name} `, el("b", {}, number(n)), more ? ` · ${more}` : "");
-    const drive = f.fits ? 0 : f.drive ?? Math.ceil((ssdFull * (file?.fit?.mean ?? file?.fit?.slot ?? 0)) / 1e9);
+    const drive = fits ? 0 : set || !f.drive ? Math.max(1, Math.round((ssdFull * (file?.fit?.mean ?? file?.fit?.slot ?? 0)) / 1e9)) : f.drive;
     const pc = app.pc?.gpu ? `${app.pc.gpu.name}, ${Math.round(app.pc.gpu.bytes / 2 ** 30)} GB; ${(app.pc.ram / 2 ** 30).toFixed(1)} GB of RAM` : "";
     const from = live ? `this load's own line (${live.seconds.toFixed(1)} s)${other ? ", its RAM reckoned for the setting now" : ""}` : f.seen != null ? `this PC's last start of this file${f.seen ? `, ${when(f.seen)}` : ""}` : `reckoned for this PC${pc ? `: ${pc}` : ""}`;
     const said = `Of ${number(total)} experts: ${number(vram)} in VRAM at the load${stay < vram ? `, ${number(stay)} with a full context` : ""}; ${number(ram)} in RAM; ${number(ssd)} on the drive`;
@@ -157,7 +155,7 @@ function spread(app) {
             item("vram", "VRAM", vram, stay < vram ? `${number(stay)} at ${k} full` : ""),
             item("ram", "RAM", ram, gbRam ? `${gbRam} GB ${live && !other && !live.locked ? "not locked" : "locked"}` : ""),
             item("ssd", "Drive", ssd, [ssdFull !== ssd && `${number(ssdFull)} at ${k} full`, drive > 0 && `${drive} GB`].filter(Boolean).join(", "))),
-        el("p", { class: "spread-source" }, f.fits != null && el("span", { class: (f.fits || f.nearly) && !(f.more > 0) ? "fit good" : "fit warm" }, f.short > 0 && !live ? (f.loadsAt ? `Does not load at this context: ${number(f.loadsAt)} is the longest on this card. ` : `Needs ${f.short} GB more VRAM to load at this context. `) : f.more > 0 ? `Needs ${f.more} GB more RAM to load. ` : f.fits ? "Fits this PC: no token reads the drive. " : f.nearly ? "Nearly fits this PC: a token seldom waits for the drive. " : `Reads up to ${drive} GB from the drive. `),
+        el("p", { class: "spread-source" }, f.fits != null && el("span", { class: loads && (fits || nearly) ? "fit good" : "fit warm" }, !loads && f.short > 0 ? (f.loadsAt ? `Does not load at this context: ${number(f.loadsAt)} is the longest on this card. ` : `Needs ${f.short} GB more VRAM to load at this context. `) : !loads ? `Needs ${f.more} GB more RAM to load. ` : fits ? "Fits this PC: no token reads the drive. " : nearly ? "Nearly fits this PC: a token seldom waits for the drive. " : `Reads up to ${drive} GB from the drive. `),
             `Of ${number(total)}: ${from}.${f.pool > 0 ? ` ${f.pool} GB of the RAM locked: the old positions' keys and values.` : ""}${stay < vram ? " Hatched: what a full context's keys take back from VRAM." : ""}`));
 }
 
@@ -217,11 +215,9 @@ async function add(app) {
     if (got.word) draft = { ...draft, mode: got.word };
     again();
 }
-/** The Start page with the file of the start `word` chosen, from another screen. */
-redraw.start = word => { wanted = word; redraw.go("engine"); };
+/** The Start page with the file of the start `word` chosen, from another screen; over an engine that runs, as the choices of a restart. */
+redraw.start = word => { [wanted, choosing] = [word, running(page.state.app)]; redraw.go("engine"); };
 let wanted = "";
-/** The last entry of the list of files, which adds one. */
-const ADD = "+";
 /** A log opened on this PC (app.mjs, "open-log": the engine's, the last run's, or their folder); a refusal is said by Start. */
 const openLog = async which => { const answer = await post("/api/app/open-log", { which }); if (answer.status !== 200) { said = `${answer.error}.`; again(); } };
 /** The app's last run, where it ended without closing (its host ended on a failure, the PC lost power): when, and its log
@@ -231,9 +227,11 @@ const crashNotice = app => app.crashed && el("p", { class: "notice warm", "data-
     app.crashed.log ? ["Its log is kept as ", el("code", { class: "path", title: app.crashed.log }, app.crashed.log), ". ",
         el("button", { type: "button", class: "link", "data-name": "open-last-log", onclick: () => openLog("last") }, "Open the log")] : "Its log was not kept.",
     " ", el("button", { type: "button", class: "link", "data-name": "crash-seen", onclick: () => post("/api/app/crash-seen") }, "Dismiss"));
-/** The engine that ended by itself, or a start that could not begin: what to do where the app knows the cause
- *  (app/engine/advice.mjs), the log's own words, and Open the log; and Windows' resets of the GPU since its start. */
-const endedNotice = app => el("p", { class: "notice bad", role: "alert", "data-name": "ended" }, el("b", {}, "The engine stopped by itself. "),
+/** The engine that ended by itself: what to do where the app knows the cause
+ *  (app/engine/advice.mjs), the log's own words, and Open the log; and Windows' resets of the GPU since its start. Of a start that could not begin (`said`, app.mjs) why, which
+ *  are the app's words: no engine ran, and the log there is an earlier one's. */
+const endedNotice = app => app.said?.length > 0 ? el("p", { class: "notice bad", role: "alert", "data-name": "ended" }, el("b", {}, "The engine was not started: "), `${app.why}.`, app.advice && ` ${app.advice}`)
+    : el("p", { class: "notice bad", role: "alert", "data-name": "ended" }, el("b", {}, "The engine stopped by itself. "),
     app.advice && [app.advice, " "], "Its log's last word: ", el("span", { class: "said-words" }, app.why), ". ",
     el("button", { type: "button", class: "link", "data-name": "open-log", onclick: () => openLog("engine") }, "Open the log"),
     app.reset?.when === "end" && app.reset.list.length > 0 && [el("br"), el("b", {}, "Windows reset the GPU: "), resetWords(app.reset.list), "."]);
@@ -256,11 +254,11 @@ function picker(app, files, set) {
     const named = file?.modes.find(m => m.word === draft.mode)?.name, chosen = file?.modes.find(m => m.word === draft.mode) ?? file?.modes[0];
     const toFile = id => { const next = files.find(f => f.id === id); set("mode", next.modes.find(m => m.name === named && !m.more)?.word ?? daily(next)); };
     return el("div", { class: "pick" },
-        el("label", { class: "field-row" }, el("span", {}, "Model"),
-            el("select", { "data-name": "file", onchange: e => (e.target.value === ADD ? add(app) : toFile(e.target.value)) },
+        el("div", { class: "field-row" }, el("span", {}, "Model"), el("div", { class: "file-choice" },
+            el("select", { "data-name": "file", "aria-label": "Model", onchange: e => toFile(e.target.value) },
                 [...new Set(files.map(f => f.family))].map(name => el("optgroup", { label: name },
-                    files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, [F.nameOf(f), F.release(f, app.models?.find(i => i.id === f.id)), f.more && "(for experiments)"].filter(Boolean).join(" "))))),
-                el("option", { value: ADD }, "Add a file of your own…"))),
+                    files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, [F.nameOf(f), F.release(f, app.models?.find(i => i.id === f.id)), f.more && "(for experiments)"].filter(Boolean).join(" ")))))),
+            el("button", { type: "button", class: "btn", "data-name": "own-add", disabled: adding(), title: "A model file of your own: another maker's, a fine-tune, an uncensored copy. It stays where it is", onclick: () => add(app) }, "Add a file…"))),
         file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, [item?.size > 0 && gb(item.size), file.own && F.MODEL(file.like), file.quant].filter(Boolean).join(" · ")), F.release(file, item) && el("span", { class: "tag version" }, file.version), tagsOf(app.fits, file.id)),
         // The mode: a switch where the file has more than one, with what the chosen one does under it.
         file && el("div", { class: "field-row modes-row" }, el("span", {}, "Mode"), el("div", { class: "mode-pick", "data-name": "mode" },
@@ -346,7 +344,7 @@ function choices(app) {
                 el("option", { value: "0", selected: !draft.context }, `Auto: ${(auto.context ?? 32768) / 1024}k tokens`),
                 allContexts(app, draft.mode).map(n => el("option", { value: String(n), selected: draft.context === n, disabled: !held.includes(n) },
                     `${n / 1024}k tokens` + (!held.includes(n) ? " (more than this PC holds)" : autoOf(app, draft.mode, n).slowsAt > 0 ? " (partly in RAM)" : auto.atOnce ? "" : n === auto.context ? " (longest exact)" : n > 262144 ? " (16-bit keys, old ones in RAM)" : n > 131072 ? " (16-bit keys)" : ""))))),
-            el("p", { class: "hint-line muted small" }, `${F.effort(effort, ctx)}. ${F.context(ctx, effort, goes)}.`),
+            el("p", { class: "hint-line muted small" }, `${F.effort(effort, ctx, s.think)}. ${F.context(ctx, effort, goes)}.`),
             rows.map(([i, short]) => settingRow(i, at, short)),
             left.length > 0 && el("p", { class: "mode-left notice warm" }, el("b", {}, "Left out for this mode: "), left.join("; "), "."),
             el("div", { class: "field-row" }, el("span", {}, "Folder"), el("div", { class: "folder-row" },
@@ -392,10 +390,13 @@ export function answered(app) {
 export function drawEngine(root) {
     const st = page.state, app = st.app, s = st.status, c = s.counts ?? {}, settings = app.settings;
     // The last start's choices until the person makes others here (a context of 0 is one: auto).
-    if (!draft) [draft, effortFor] = [{ mode: app.chosen ?? settings.mode, effort: settings.effort, context: settings.context, folder: settings.folder || st.folder }, settings.effortFor ?? ""];
+    const asSet = JSON.stringify([settings.effort, settings.effortFor ?? ""]);
+    draft ??= { mode: app.chosen ?? settings.mode, context: settings.context, folder: settings.folder || st.folder };
+    if (asSet !== taken) [draft, effortFor, taken] = [{ ...draft, effort: settings.effort }, settings.effortFor ?? "", asSet];
     if (wanted) [draft, wanted] = [{ ...draft, mode: wanted }, ""];
     // A mode whose file is not on this PC gives way to the first file there, in its mode for daily use.
     const files = onPc(app);
+    if (offered !== draft.mode) offered = ""; // the person has chosen another: the one that was offered first is theirs to choose from then on
     if (files?.length && (!files.some(f => f.modes.some(m => m.word === draft.mode)) || (app.pc && offered === draft.mode))) {
         draft = { ...draft, mode: daily(first(app, files)) };
         offered = app.pc ? "" : draft.mode;
@@ -412,7 +413,7 @@ export function drawEngine(root) {
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
         JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.slowed, app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.catalog?.find(m => m.id === "own")), app.checking, tuneKey(app), st.status?.served?.tune, st.busy].join("|");
-    const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
+    const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), JSON.stringify(app.lanNear), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
     freshen(app); // a tune's progress, in place (screens/tune-line.js)
     if (root.dataset.screen === "engine" && chosen === drawnFor[0] && (moving === drawnFor[1] || typing)) return; // drawn already, and the screen is still this one
@@ -435,7 +436,7 @@ export function drawEngine(root) {
     const pace = parseFloat(s.speed), live = s.state === "Writing" && pace > 0 ? { w: pace } : s.state === "Reading" && pace > 0 ? { r: pace } : null, lines = speedFigures(c.speeds ?? [], live);
     drawn(root,
         head("Engine", ready ? `${what}${now ? `: ${now}` : ""}` : progress(app),
-            el("button", { type: "button", class: "btn", onclick: () => { choosing = true; again(); } }, "Restart with other choices"),
+            el("button", { type: "button", class: "btn", "data-name": "restart-choices", onclick: () => { choosing = true; again(); } }, "Restart with other choices"),
             el("button", { type: "button", class: "btn danger", "data-name": "stop", onclick: () => post("/api/app/stop") }, app.phase === "waiting" ? "Stop waiting" : "Stop")),
         updateNotice(app),
         app.phase === "waiting" && el("p", { class: "notice warm" }, el("b", {}, "Waiting for the rig: "), el("span", { class: "said-words" }, app.holder), ". Two engines do not fit in this PC's memory."),
@@ -467,7 +468,7 @@ export function drawEngine(root) {
                 parts.length > 0 && part("pc", card("This PC", null, partsList(parts))))),
         ready && connectCard(s.served, again, app, () => restartNow(app)),
         (app.tail ?? []).length > 0 && el("details", { class: "card log-card", open: logOpen, ontoggle: e => { logOpen = e.target.open; } },
-            el("summary", {}, el("h2", {}, "The log, last lines"), el("span", { class: "card-note" }, "counts and seconds, as the engine writes them"),
+            el("summary", { "data-name": "log-fold" }, el("h2", {}, "The log, last lines"), el("span", { class: "card-note" }, "counts and seconds, as the engine writes them"),
                 el("button", { type: "button", class: "link small", "data-name": "open-logs", title: "The folder of the engine's and the app's logs, the engine's selected",
                     onclick: e => { e.preventDefault(); e.stopPropagation(); openLog("logs"); } }, "Open the logs")),
             el("pre", { class: "log-tail" }, app.tail.slice(-10).join("\n"))));

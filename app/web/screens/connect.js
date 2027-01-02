@@ -46,15 +46,22 @@ export function setups({ url, id, ctx, key }) {
     ];
 }
 
+/** A copy's button, with its label as the name by which it keeps the focus when the screen is drawn again, twice a second while the engine runs (parts.js). */
+function copier(of) {
+    const button = copyButton(of);
+    button.dataset.name = of.label;
+    return button;
+}
 /** A text to paste, as the chat shows a code block: its label, Copy, and the text in its colours. */
 const block = t => el("figure", { class: "code", "data-lang": t.lang },
-    el("figcaption", {}, el("span", { class: "code-lang" }, t.label), el("span", { class: "code-acts" }, copyButton({ label: `Copy ${t.label}`, words: true, text: () => t.text }))),
+    el("figcaption", {}, el("span", { class: "code-lang" }, t.label), el("span", { class: "code-acts" }, copier({ label: `Copy ${t.label}`, words: true, text: () => t.text }))),
     el("pre", {}, el("code", {}, coloured(t.text, t.lang))));
 
 /** OpenCode's row: whether its settings use this engine, the button that sets them up or takes that out again, and the
- *  lines it adds, as the host says them (POST /api/opencode); asked once for each start of the engine. For OpenCode on
+ *  lines it adds, as the host says them (POST /api/opencode); asked once for each start of the engine, and only while one runs (`runs`): the host refuses it before. For OpenCode on
  *  another device (`served.key`), the lines alone. */
-function opencodeRow(served, again) {
+function opencodeRow(served, again, runs) {
+    if (!runs) return el("p", { class: "small muted", "data-name": "opencode-later" }, `${served.key ? "The lines" : "The button for it and the lines"} are here once the engine runs.`);
     const key = `${served.url} ${served.id} ${served.ctx} ${served.key ?? ""}`;
     const ask = async what => {
         asking = key;
@@ -80,7 +87,7 @@ function opencodeRow(served, again) {
 
 /** A fact, and where it is a value to paste, in the code's letters with a copy of it beside it. */
 const fact = (name, value, copied = value) => el("div", { class: "fact" }, el("dt", {}, name),
-    el("dd", { class: "connect-value" }, el("span", { class: copied ? "mono" : "" }, value), copied && copyButton({ label: `Copy ${name}`, text: () => copied })));
+    el("dd", { class: "connect-value" }, el("span", { class: copied ? "mono" : "" }, value), copied && copier({ label: `Copy ${name}`, text: () => copied })));
 
 // Why an address of this PC is left closed to other devices (app/engine/lan.mjs, `addresses`), for one and for several.
 const CLOSED = { virtual: ["a virtual machine's network", "virtual machines' networks"], vpn: ["a VPN's", "VPNs'"],
@@ -134,7 +141,7 @@ export function connectCard(status, again, app, restart) {
     const choice = (name, words, pressed, choose) => el("button", { type: "button", "data-name": "connect-" + name, "aria-pressed": String(pressed), onclick: () => { choose(); again(); } }, words);
     const all = setups(served), tool = all.find(t => t.key === chosen) ?? all[0], out = Math.floor(served.ctx / 4);
     return el("details", { class: "card connect-card", "data-name": "connect", open, ontoggle: e => { open = e.target.open; } },
-        el("summary", {}, el("h2", {}, "Use it from other programs"), el("span", { class: "card-note" }, "addresses and settings to copy")),
+        el("summary", { "data-name": "connect-fold" }, el("h2", {}, "Use it from other programs"), el("span", { class: "card-note" }, "addresses and settings to copy")),
         lanRow(app, lan, restart),
         lan && el("div", { class: "segments connect-tools", role: "group", "aria-label": "Where the program runs" },
             choice("here", "On this PC", !away, () => { there = false; }), choice("there", "On another device", away, () => { there = true; })),
@@ -150,7 +157,7 @@ export function connectCard(status, again, app, restart) {
         el("div", { class: "segments connect-tools", role: "group", "aria-label": "Program" },
             all.map(t => choice(t.key, t.name, t.key === tool.key, () => { chosen = t.key; }))),
         el("p", { class: "small connect-where" }, tool.where),
-        tool.key === "opencode" && open ? opencodeRow(served, again) : tool.texts.map(block),
+        tool.key === "opencode" && open ? opencodeRow(served, again, app.phase === "ready") : tool.texts.map(block),
         el("p", { class: "small muted" }, "The engine holds one conversation: it keeps the last request's context and reads only what is new. A program's side "
             + "requests (titles, summaries, helpers of its own) or two programs at once make it read a conversation again"
             + ", except where the other one is parked in RAM, which the exact modes do (KEYHOLE_PARK). Only OpenCode's button changes another program's settings; "

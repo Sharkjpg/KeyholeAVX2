@@ -62,7 +62,7 @@ export async function start(opts) {
         pages: new Set(), asks: new Map(), env: { bash: opts.bash, ports: allowed.ports, sees: false, signal: null, ceiling: ceiling(root), job: opts.job === undefined ? toolJob() : opts.job,
             listening: opts.listening === undefined ? listening(allowed.ports) : opts.listening },
         notes: [], // what the model is told with the person's next message, each { text, call }: a change of its own that was undone (`call`: the call that made it)
-        chat: fresh(root), chats: kept(opts.chats), busy: false, abort: null, ready: false, used: 0, shown: "", settle: null, tally: null, flying: null, toldTurn: "",
+        chat: fresh(root), chats: kept(opts.chats), busy: false, turn: null, offered: null, abort: null, ready: false, used: 0, shown: "", settle: null, tally: null, flying: null, toldTurn: "",
         leaving: null, mcp: null, app: null, next: null, // next: the new version's Keyhole.exe, started as this app quits (an update's restart)
         unclaimed: !!opts.window, // without a window the token goes to whoever started the host, on its standard output
         log: line => opts.quiet || console.error(line),
@@ -99,12 +99,13 @@ export async function start(opts) {
     h.looking = () => h.env.look?.there === true && h.env.sees === true;
     h.mine = async a => (local(a) ? (await serversOf(h)).filter(s => s.mine).map(s => s.port) : []);
     // Whether the model is offered the tool Skill and told the skills' names: the app's setting "Let the model pick
-    // skills"; off without the app. The system text is made again, its day kept, where what it says may have changed:
-    // a setting, the folder, a skill installed since (each turn looks). Only a change makes the engine read it again.
+    // skills"; off without the app. The system text is made again where what it says may have changed: a setting, the
+    // folder, a skill installed since, the conversation with its day (each turn looks). Only a change makes the engine read
+    // it again.
     h.picking = () => opts.app?.settings?.get().pickSkills === true;
-    h.resystem = (show = h.showing(), pick = h.picking()) => {
-        const day = /Today is (\S+)\./.exec(h.system)?.[1], list = pick ? listed(skills(h.root)) : "";
-        const plain = instructions(h.root, day, show, h.looking()), now = list ? told(plain, list) : plain;
+    h.resystem = () => {
+        const list = h.picking() ? listed(skills(h.root)) : "";
+        const plain = instructions(h.root, h.chat.day, h.showing(), h.looking()), now = list ? told(plain, list) : plain;
         if (now !== h.system) h.system = now;
     };
     h.resystem();
@@ -151,16 +152,33 @@ export async function start(opts) {
     // the app quit, the engine stopped first. Each start in a release's folder finishes an update cut short and deletes
     // what the last one moved aside, again a minute later for what the old version still held at the start, unless an
     // update has begun by then.
-    const told = () => h.app && tell.emit({ type: "app", app: h.app.view() });
+    const appMoved = () => h.app && tell.emit({ type: "app", app: h.app.view() }); // (a name of its own: as `told` it stood before folder.mjs's in all of this function, `resystem` above included)
+    /** The tools work in the folder `dir` from now on. A reply that a restart for another folder has stopped ends first, in its
+     *  own conversation: its command can take longer to end than the engine does. That conversation lost the reply's last
+     *  step otherwise, and the new one began with "Stopped.". */
+    function move(dir) {
+        if (h.busy) return void h.turn.then(() => move(dir)).catch(e => h.log(`app: the tools could not go to the folder of the start (${e.code ?? e.name})`));
+        if (fold(dir) === fold(h.root)) return;
+        process.chdir(dir);
+        h.root = fs.realpathSync(dir);
+        h.resystem(); // this folder, and its skills
+        watch.follow();
+        Object.assign(h.allowed, { write: false, commands: new Set(), sites: new Set(), folders: [], calls: new Set(), wide: wide(h.root) });
+        h.env.ceiling = ceiling(h.root);
+        mcp.sync(); // the MCP servers run in the working folder, and the folder's own may be others: they start anew here
+        if (h.chat.items.length) Object.assign(h, { chat: fresh(h.root), used: 0, notes: [], tally: null });
+        else h.chat.folder = h.root; // one with nothing said yet moves with the tools: it is held where its first message is sent
+        tell.emit(tell.snapshot());
+    }
     const home = opts.app?.home ?? KEYHOLE;
-    const install = opts.app && installer({ home, fetch: opts.app.fetch, keys: opts.app.keys, tell: told, say: line => h.log(line),
+    const install = opts.app && installer({ home, fetch: opts.app.fetch, keys: opts.app.keys, tell: appMoved, say: line => h.log(line),
         restart: opts.app.restart ?? (exe => { h.next = exe; if (!shellClose(false)) setTimeout(h.quit, 50); }) }); // the page's call answered first
     if (install && releaseHome(home)) {
         install.tidy();
         setTimeout(() => install.tidy(), 60_000).unref(); // not once an update has begun: it uses .update
     }
     const updates = opts.app ? updateChecker({ file: path.join(path.dirname(opts.app.settings.file), "updates.json"), fetch: opts.app.fetch, install,
-        on: () => opts.app.settings.get().updates !== false, tell: told, say: line => h.log(line) }) : null;
+        on: () => opts.app.settings.get().updates !== false, tell: appMoved, say: line => h.log(line) }) : null;
 
     // The Keyhole app (--app): the host owns the engine (app.mjs). A start may name another working folder: the
     // tools then work there, what the session allowed is forgotten, and a conversation of the old folder is kept
@@ -168,24 +186,10 @@ export async function start(opts) {
     // the next one to answer.
     h.app = opts.app && owner({ ...opts.app, updates, log: opts.log, hooks: {
         emit(e) { tell.emit(e); tell.status(); }, // and the status with it, which follows the app's state: the page never shows the one without the other
-        move(dir) {
-            if (fold(dir) === fold(h.root)) return;
-            process.chdir(dir);
-            h.root = fs.realpathSync(dir);
-            h.system = "";
-            h.resystem(); // this folder's skills, and today
-            watch.follow();
-            Object.assign(h.allowed, { write: false, commands: new Set(), sites: new Set(), folders: [], calls: new Set(), wide: wide(h.root) });
-            h.env.ceiling = ceiling(h.root);
-            mcp.sync(); // the MCP servers run in the working folder, and the folder's own may be others: they start anew here
-            if (h.chat.items.length) Object.assign(h, { chat: fresh(h.root), used: 0, notes: [], tally: null });
-            else h.chat.folder = h.root; // one with nothing said yet moves with the tools: it is held where its first message is sent
-            tell.emit(tell.snapshot());
-        },
+        move,
         effort(word) { if (opts.effort !== word) { opts.effort = word; tell.emit(tell.snapshot()); } },
-        settings(now) {
+        settings() { // the tool Show and the skills are the next message's (turn.mjs)
             mcp.sync(); // the MCP servers switched on start now, those switched off end now
-            h.resystem(opts.pane !== false && now.showPreview !== false, now.pickSkills === true); // the tool Show, and the skills' list
             updates?.changed(); // "Check for updates" turned on asks now if this launch has not, off takes the notice away
         },
         port(number) { h.engine = new URL(`http://127.0.0.1:${number}`); h.allowed.ports[0] = number; }, // the web tools never fetch it
@@ -199,7 +203,6 @@ export async function start(opts) {
     } });
     if (h.app) mcp.sync(); // the MCP servers switched on start with the app, so that the first message finds them ready
 
-    h.system = instructions(root, undefined, h.showing());
     const server = await serve(h.token, routes(h, { tell, chats, turns, changes: files, mcp }), h.preview.origin);
     h.allowed.ports.push(server.address().port);
     h.appOrigin = `http://127.0.0.1:${server.address().port}`;
@@ -213,7 +216,7 @@ export async function start(opts) {
             // which the Engine screen gives other programs with the engine's address (web/screens/connect.js); and the
             // kernel shapes its load took (`tune`: tuned, checked, built-in, unverified or none; null from an engine of a
             // release before it), which the Start page and the Settings screen say (web/screens/tune.js).
-            const models = await fetch(new URL("/v1/models", h.engine), { signal: AbortSignal.timeout(1000) }).then(res => (res.ok ? res.json() : null), () => null);
+            const models = await fetch(new URL("/v1/models", h.engine), { signal: AbortSignal.timeout(1000) }).then(res => (res.ok ? res.json() : null)).catch(() => null); // no answer, or one of another program's that is no JSON
             const says = models?.data?.[0]?.keyhole ?? {};
             if (models && (!app || app.looking())) {
                 Object.assign(h, { ready: true, ctx: Math.min(opts.ctx || says.context || 32768, says.context || Infinity),
@@ -225,6 +228,7 @@ export async function start(opts) {
         tell.status();
         tell.told(); // the log's count of the reply being written, or of the prompt being read
         tell.nudge();
+        chats.again(); // a conversation that could not be saved
     };
     await tick();
     const ticking = setInterval(tick, 500);
@@ -240,6 +244,7 @@ export async function start(opts) {
             h.next = null;
         }
         h.abort?.abort();
+        chats.again(true);
         for (const res of h.pages) res.end();
         h.pages.clear(); // a turn that is still ending has no page left to tell
         server.close();

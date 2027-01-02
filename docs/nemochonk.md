@@ -120,7 +120,7 @@ All five were downloaded and run (section 12).
 
 unsloth's are in the repository of the 4-bit file, at its revision; Abiray's in `Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF` at `f6c90266dd2b4d1124bef0f4a921accab38e2edb`, ISTA-DASLab's files with 72 matrices changed
 (a KL of 0.014 from them, by their maker); Kujirachan's in `Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF` at `82a2f5fbd88cf35797a47271f5ddaf3bf5b003c5`, of whose 90 harmful questions, in its maker's test, the original refused 70 and this one none.
-None of their makers gives a score as ISTA-DASLab does.
+None of their makers gives a score as ISTA-DASLab does. All but the last were downloaded and run: [results/benchmarks.md](../results/benchmarks.md#nemochonk-nano-95b-a7b) has their speeds.
 
 **Any other file of the model** runs too where its tensors are in packings that the engine computes, experts in Q3_K and Q2_K, matrices in Q5_K and Q6_K and small tensors in 16 bits among them: which files it takes, and which not, is in
 [custom-models.md](custom-models.md#nemochonk-nano).

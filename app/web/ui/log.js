@@ -2,7 +2,7 @@
 // a host that is gone), what was said and done, and the empty page before anything is. It follows the end while the
 // person is at the end, and stays where they scrolled to otherwise.
 import { base, el, fill, mark, sign } from "./dom.js";
-import { forget, render, withEnd, writing } from "./items.js";
+import { forget, ran, render, withEnd, writing } from "./items.js";
 import { prose } from "./blocks.js";
 import { page, redraw } from "./page.js";
 
@@ -68,13 +68,14 @@ export function follow() { [pinned, unseen] = [true, false]; toEnd(); drawJump()
 /** The empty page: the mark (its light alive while the model loads), what this is, and things to ask of this folder. */
 function drawBlank() {
     const state = page.state, s = state.status, none = !state.chat.items.length, idle = state.app && ["idle", "ended"].includes(state.app.phase);
-    const kind = none ? [s.ready, s.ended, s.note, state.folder, state.wide, idle].join("|") : ""; // idle: a start that loads now is no longer "not running"
+    const kind = none ? [s.ready, s.ended, s.note, state.folder, state.wide, idle, page.gone].join("|") : ""; // idle: a start that loads now is no longer "not running"
     items.hidden = none;
     blank.hidden = !none;
     if (blank.dataset.kind === kind) return; // as it is: a control in it that has the focus keeps it
     blank.dataset.kind = kind;
     if (!none) return fill(blank);
     const light = mark(52);
+    if (page.gone) return fill(blank, el("div", { class: "empty" }, light)); // no host: nothing loads and nothing can be asked, as the strip over this says
     if (!s.ready && !s.ended) light.classList.add("alive");
     const ask = words => el("button", { type: "button", class: "starter", onclick: () => redraw.write(words) }, words);
     fill(blank, el("div", { class: "empty" }, light,
@@ -114,24 +115,27 @@ export function drawLog() {
 }
 
 /** One item's node, new or changed. `how`: what changed of it, a set of "grew" (only its text grew, which a block being
- *  written takes in place), "end" (only the line of its turn's end came, which goes under it as it is: a code block
- *  scrolled sideways stays so) and "whole" (the node is made again). */
+ *  written takes in place), "job" (only how its background job stands, which the row of one that runs takes so too), "end" (only the line of
+ *  its turn's end came, which goes under it as it is: a code block scrolled sideways stays so) and "whole" (the node is made again). */
 export function place(n, how = new Set(["whole"])) {
-    const item = page.state.chat.items[n], node = items.children[n];
+    const item = page.state.chat.items[n], node = items.children[n], own = node?.classList.contains("turn-last") ? node.firstChild : node;
     if (!item) return;
-    if (node && !how.has("whole") && (!how.has("grew") || grown(node.classList.contains("turn-last") ? node.firstChild : node, item))) {
+    if (node && !how.has("whole") && (!how.has("grew") || grown(own, item)) && (!how.has("job") || ran(own, item))) {
         if (how.has("end") && item.end && !node.classList.contains("turn-last")) { const next = node.nextSibling; items.insertBefore(withEnd(node, item, n), next); }
         return;
     }
     if (node) items.replaceChild(render(item, n), node); else items.append(render(item, n));
     if (items.hidden) drawBlank();
 }
-/** An item's node takes its grown text in place, if it can: whether it did. */
+/** An item's node takes its grown text in place, if it can: whether it did. One that stands as it was written (items.js,
+ *  `render`) has none of the parts for it, and is made again. */
 function grown(node, item) {
-    if (item.t === "text") prose(node, item.text);
-    else if (item.t === "think" || item.t === "note") node.querySelector(".think-text").textContent = item.text;
-    else if (item.t === "tool" && item.state === "writing") writing(node, item);
-    else return false;
+    try {
+        if (item.t === "text" && node.matches(".reply")) prose(node, item.text);
+        else if (item.t === "think" || item.t === "note") node.querySelector(".think-text").textContent = item.text;
+        else if (item.t === "tool" && item.state === "writing") writing(node, item);
+        else return false;
+    } catch { return false; }
     return true;
 }
 /** Takes away the nodes of items that are no longer there: a reply dropped, its message sent again (again.js). */

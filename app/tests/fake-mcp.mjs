@@ -17,13 +17,17 @@
 // each request's _meta, no hello, a subscription for its list's changes), or both. --version: the version it answers
 // the hello with, whatever was asked. --pages N: its list in pages of N tools. --slow MS: every answer that much late.
 // --exit: it ends at once, with nothing said. --mute: it says nothing to server/discover, as a server of an older
-// revision may do with a method it lacks. FAKE_MCP_PIDS: a file each start adds its process id to.
+// revision may do with a method it lacks. --strict: it ends at any request before the hello, as a server on some older
+// SDKs does. --stays: it goes on after its input has ended, as one with a browser or a timer
+// of its own does. --alone FILE: it holds FILE while it runs and takes a moment to end, and ends at once where another holds
+// it, as one with a port of its own does. FAKE_MCP_PIDS: a file each start adds its process id to.
 import fs from "node:fs";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2), flag = name => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined), many = args[0] === "many", era = flag("--era") ?? "older";
 if (process.env.FAKE_MCP_PIDS) fs.appendFileSync(process.env.FAKE_MCP_PIDS, process.pid + "\n");
 if (args.includes("--exit")) process.exit(4);
+if (flag("--alone")) try { fs.writeFileSync(flag("--alone"), "", { flag: "wx" }); } catch { process.exit(5); }
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
 const none = { type: "object", properties: {} }, NEWEST = "2026-07-28", META = "io.modelcontextprotocol/protocolVersion", SUB = "io.modelcontextprotocol/subscriptionId";
 const tools = [
@@ -63,6 +67,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     if (m.method === "notifications/initialized") { send({ id: "s1", method: "ping" }); send({ id: "s2", method: "roots/list" }); return; }
     if (m.method === undefined) return void answers.push(m); // the client's answer to a request of this server's
     if (m.id === undefined) return;
+    if (args.includes("--strict") && !hello && m.method !== "initialize") process.exit(1);
     if (m.method === "initialize") {
         if (era === "newest") return send({ id: m.id, error: { code: -32022, message: "unsupported protocol version", data: { supported: [NEWEST], requested: m.params?.protocolVersion } } });
         hello = true;
@@ -110,4 +115,8 @@ createInterface({ input: process.stdin }).on("line", line => {
     if (name === "asks") return send({ id: m.id, result: { resultType: "input_required", inputRequests: { pick: { method: "elicitation/create", params: { message: "which one?" } } } } });
     if (name === "again") return send({ id: m.id, result: m.params.requestState === "half" ? { ...done, content: [{ type: "text", text: "whole, with its state" }] } : { resultType: "input_required", requestState: "half" } });
     reply(m.id, `${name} ran`, done);
-}).on("close", () => process.exit(0));
+}).on("close", () => {
+    if (args.includes("--stays")) return void setInterval(() => {}, 1000);
+    if (!flag("--alone")) process.exit(0);
+    setTimeout(() => { fs.rmSync(flag("--alone")); process.exit(0); }, 300);
+});

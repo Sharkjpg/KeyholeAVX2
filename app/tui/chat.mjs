@@ -42,7 +42,7 @@ export function chat(c, { state, f, talk, box, asks, commands, efforts, up, most
     frame(c, 0, 1, L, high, { title: clean(state.chats.find(x => x.id === state.chat.id)?.title || state.chat.title) || "New chat", right: f.room ? [["context ", "dim"], [`${Math.round((100 * f.used) / f.room)}%`, f.used > 0.85 * f.room ? "warn" : "soft"]] : null, foot: at ? [[`↓ ${at} more`, "orange"]] : null });
     all.slice(most - at, most - at + room).forEach((l, i) => c.line(1, 2 + i, l, n));
     if (!all.length) {
-        const words = wrap([[s.ready ? "It can read and change files in this folder, and asks before it does." : runs ? "The model is loading. You can write already." : "No model is running. Tab goes to the models.", "dim"]], n - 4), big = n >= LOGO.w + 4 && room >= LOGO.h + 5, y = 2 + Math.max(0, Math.floor((room - (big ? LOGO.h + 2 : 0) - words.length) / 2));
+        const words = wrap([[s.ready ? "It can read and change files in this folder, and asks before it does." : runs ? "The model is loading. You can write already." : "No model is running. /model goes to the models.", "dim"]], n - 4), big = n >= LOGO.w + 4 && room >= LOGO.h + 5, y = 2 + Math.max(0, Math.floor((room - (big ? LOGO.h + 2 : 0) - words.length) / 2));
         if (big) logo(c, 1 + Math.floor((n - LOGO.w) / 2), y, since);
         words.forEach((l, i) => c.line(1 + Math.max(1, Math.floor((n - size(l)) / 2)), y + (big ? LOGO.h + 2 : 0) + i, l, n - 2));
     }

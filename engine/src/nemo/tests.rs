@@ -27,6 +27,7 @@ mod aside;
 mod few;
 mod head;
 mod kept;
+mod mend;
 mod packed;
 mod picture;
 mod room;

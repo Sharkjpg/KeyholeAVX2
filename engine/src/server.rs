@@ -289,6 +289,7 @@ pub struct Server {
     live: Option<saved::Live>,   // the chat whose conversation the context holds, where its client named it (server/saved.rs)
     shelf: Option<saved::Shelf>, // chats kept on the drive (KEYHOLE_SAVED, server/saved.rs), while they are
     shelves: Option<(PathBuf, Vec<PathBuf>)>, // where they would be, and the files the model came from (`saves`)
+    since: SystemTime, // the engine's start: what the drive was given later was computed by this engine (`spoilt`)
 }
 
 /// The API a request came by.
@@ -374,7 +375,7 @@ impl Server {
         // A render tokenizes no more text than a prompt of the context could hold (`Tokenizer::bound`).
         let mut tok = Tokenizer::new(g);
         tok.bound(m.ctx());
-        Server { m, tok: Arc::new(tok), format, sampling: Sampling { penalties: penalties(), ..sampling(g) }, model_sampling: model_sampling(), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, start: drawn(), moments: Moments::default(), parked: vec![], live: None, shelf: None, shelves: None, files: vec![] }
+        Server { m, tok: Arc::new(tok), format, sampling: Sampling { penalties: penalties(), ..sampling(g) }, model_sampling: model_sampling(), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, start: drawn(), moments: Moments::default(), parked: vec![], live: None, shelf: None, shelves: None, since: SystemTime::now(), files: vec![] }
     }
 
     /// The engine failed while it wrote the reply to `id` (a read of the drive, the GPU, a parked conversation taken back:
@@ -385,6 +386,9 @@ impl Server {
     fn failed(&mut self, client: &Client, id: &str, e: io::Error) -> io::Result<()> {
         eprintln!("{id}: the engine failed while it wrote the reply ({e}); the client is told so, and the context is forgotten: the next request is read whole");
         (self.held.clear(), self.pictured.clear(), self.turns.clear());
+        if e.get_ref().is_some_and(|why| why.is::<crate::model::Broken>()) {
+            self.spoilt();
+        }
         self.claim(None);
         client.refuse(&Refusal::new(500, format!("the engine failed while it wrote the reply: {e}")))
     }

@@ -65,6 +65,10 @@ try {
     assert.ok(r.text.includes(`AMD Radeon RX 7900 GRE, 16 GB, driver 32.0.32029.2010; AMD Ryzen 7 7800X3D 8-Core Processor (16 threads); 32 GB of RAM; ${platform}`));
     assert.ok(r.text.includes("; 16 GB of RAM locked for experts") && r.text.includes("Settings beyond the app's own: KEYHOLE_X=1"));
     for (const own of [os.homedir(), os.userInfo().username, top]) assert.ok(!r.text.includes(own) && !r.title.includes(own), own);
+    // Nor one that the engine says, of a tune file that does not read, or that a switch of the settings has.
+    const pathed = report({ word: "qwen4-35b-iq4xs", got, pc, extra: [`KEYHOLE_SSD_LOG=${path.join(os.homedir(), "reads.log")}`], unborne: `${path.join(os.homedir(), "models", "m.gguf")}: it ended`,
+        shapes: shapesOf(`tune: ${path.join(os.homedir(), "Keyhole", "tune.json")} does not read as JSON: line 3: the defaults run`) }).text;
+    assert.ok(!pathed.includes(os.homedir()) && ["KEYHOLE_SSD_LOG=[a path]", "ended with it: [a path]: it ended", "Kernel shapes: the defaults: [a path] does not read as JSON"].every(words => pathed.includes(words)), pathed);
     const url = new URL(issueForm("benchmark.md", r.title, [r.text]).url);
     assert.equal(url.origin + url.pathname, ISSUES);
     assert.deepEqual([url.searchParams.get("template"), url.searchParams.get("title"), url.searchParams.get("body")], ["benchmark.md", r.title, r.text]);
@@ -119,10 +123,12 @@ try {
     // An RTX 3090's: every expert in VRAM, the GPU 98% of a token: the GPU itself, other programs' 2.19 GB no matter.
     assert.deepEqual(judge("rtx-3090-write.txt", { card: 24 * GIB, others: 2.19e9 }).line, "Writing 174.5 tok/s, 59% of the reference PC. The main limit: the GPU itself, with every expert in VRAM.");
     assert.equal(judge("rtx-3090-units-write.txt", { card: 24 * GIB, others: 3.0e9 }).limit, "gpu");
+    // Its memory overfull by a little: the cap named is one that the setting takes, 16 GB at most, where 16.5 would do.
+    assert.equal(judge("rtx-3090-write.txt", { card: 24 * GIB, others: 4e9 }).change, "Closing them, or \"VRAM for experts, at most\" at 16 GB, gives the engine its room.");
     // The RTX 3090 whose load an engine that did not count other programs' VRAM filled: 23.72 GB beside their 2.25 of a card
     // of 24 GiB, past what Windows leaves programs: overfull, whatever the runs' split.
     const over = verdict({ got: {}, write: runOf("rtx-3090-overfull-load.txt"), card: 24 * GIB, others: 2.25e9 });
-    assert.deepEqual(over, { limit: "memory", line: "The main limit: the GPU's memory is overfull: other programs hold 2.3 GB of its 24 GB beside the engine's 23.7 GB, so Windows keeps part of it in RAM. Closing them gives the engine its room.", change: "Closing them gives the engine its room." });
+    assert.deepEqual(over, { limit: "memory", line: "The main limit: the GPU's memory is overfull: other programs hold 2.3 GB of its 24 GB beside the engine's 23.7 GB, so part of it is kept in RAM. Closing them gives the engine its room.", change: "Closing them gives the engine its room." });
     // The same load where they held 1 GB: not overfull, and no split to say more from.
     assert.deepEqual(verdict({ got: {}, write: runOf("rtx-3090-overfull-load.txt"), card: 24 * GIB, others: 1e9 }), { limit: null, line: "", change: null });
     // An RTX 3070 Laptop GPU's (8 GB): VRAM holds 1,731 experts, the CPU computes 26.5% of the picks, 42% of a token; the
@@ -364,6 +370,7 @@ try {
     await b.start("qwen4-35b-iq4xs");
     read16 = {};
     const silent = b.view().job, printed = fs.readFileSync(path.join(top, "measure-last.log"), "utf8");
+    assert.ok(!("failed" in silent), "what the failed runs printed goes to its file, not to the page with every state");
     assert.deepEqual([silent.state, silent.error, silent.log], ["error", "the engine ended by itself, with status 3, and did not say why; its last line was: the matrix units: a run's products in the engine's own kernels", path.relative(KEYHOLE, path.join(top, "measure-last.log"))]);
     assert.ok(/^Keyhole [\d.]+, /.test(printed) && printed.split("the engine ended with status 3\n").length === 3 && printed.split(" (Faster reading)\n").length === 2 && !printed.includes("a-key-of-this-check"), printed);
     // A run that fails otherwise says the engine's error; one stopped says so and keeps nothing. Its engine was asked to stop

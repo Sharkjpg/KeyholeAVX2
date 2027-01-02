@@ -2,6 +2,7 @@
 // one change, in a line of the card and of the report. Each rule is a threshold on what the measurement's first run
 // printed (app/bench/lines.mjs) and on what the app read of the GPU's memory before it; where no rule holds, or a figure is
 // missing, it says less rather than guess. docs/app.md, "Measure this PC", gives the rules in words.
+import { ADVANCED } from "../settings.mjs";
 import { split } from "./lines.mjs";
 
 /** Qwen4-35B-A3B's experts: 40 layers of 256; another model's are given (`experts`). */
@@ -51,8 +52,8 @@ export function verdict({ got = {}, ref = null, write = null, card = null, other
     if (otherGb != null && card && load?.used != null) {
         const over = load.used + otherGb - (card / GB - RULES.keep);
         if (over > 0) {
-            const words = `The main limit: the GPU's memory is overfull: other programs hold ${one(otherGb)} GB of its ${Math.round(card / GIB)} GB beside the engine's ${one(load.used)} GB, so Windows keeps part of it in RAM.`;
-            const cap = perGb && load.vram ? Math.floor(2 * (load.vram / perGb - over - 0.2)) / 2 : null;
+            const words = `The main limit: the GPU's memory is overfull: other programs hold ${one(otherGb)} GB of its ${Math.round(card / GIB)} GB beside the engine's ${one(load.used)} GB, so part of it is kept in RAM.`;
+            const cap = perGb && load.vram ? Math.min(ADVANCED.vramGb.max, Math.floor(2 * (load.vram / perGb - over - 0.2)) / 2) : null; // no more than the setting takes
             return say("memory", words, cap > 1 ? `Closing them, or "VRAM for experts, at most" at ${cap} GB, gives the engine its room.` : "Closing them gives the engine its room.");
         }
     }

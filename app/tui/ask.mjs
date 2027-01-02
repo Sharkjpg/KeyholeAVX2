@@ -21,12 +21,14 @@ export function asks(post, again) {
     let of = "", since = 0, top = 0, seen = false, reach = 0, picked = new Set();
     const now = state => state.chat.items.find(i => i.state === "asking" && i.ask);
     const answer = (item, choice) => post("/api/answer", { id: item.id, choice });
+    /** Another question than the last one stands now, whether it is drawn or a key comes first: nobody has seen it, and its half second begins. */
+    const meet = (state, item) => { const id = `${state.chat.id} ${item.id}`; if (of !== id) { [of, since, top, reach, seen, picked] = [id, Date.now(), 0, 0, false, new Set()]; setTimeout(again, WAIT + 20); } };
     return {
         of: now,
         /** What its frame holds: a `title`, a line `right` of it, and the `body`, at most `high` lines of `n` columns, the last of them its keys. */
         draw(state, n, high) {
-            const item = now(state), id = `${state.chat.id} ${item.id}`;
-            if (of !== id) { [of, since, top, seen, picked] = [id, Date.now(), 0, false, new Set()]; setTimeout(again, WAIT + 20); }
+            const item = now(state);
+            meet(state, item);
             const live = Date.now() - since >= WAIT, key = (k, words, on = true) => [[` ${k} `, on && live ? "filled" : "faint"], [` ${words}   `, on && live ? "" : "faint"]];
             if (item.ask.kind === "choose") {
                 const { question, options = [], multiple } = item.ask;
@@ -45,6 +47,7 @@ export function asks(post, again) {
         key(state, k, box) {
             const item = now(state);
             if (!item) return false;
+            meet(state, item);
             const live = Date.now() - since >= WAIT;
             if (["up", "down", "page-up", "page-down"].includes(k.key) && item.ask.kind !== "choose") { top = Math.max(0, Math.min(reach, top + { up: -1, down: 1, "page-up": -10, "page-down": 10 }[k.key])); return true; }
             if (k.key === "esc") { if (live) answer(item, "deny"); return true; }
@@ -56,7 +59,7 @@ export function asks(post, again) {
             }
             const choice = { y: "once", a: item.ask.session ? "session" : null, n: "deny" }[(k.text ?? "").toLowerCase()];
             if (choice && live && (seen || choice === "deny")) answer(item, choice);
-            return k.key !== "ctrl-c" && k.key !== "ctrl-o"; // nothing typed here goes into a message
+            return !["ctrl-c", "ctrl-o", "tab", "back-tab"].includes(k.key); // nothing typed here goes into a message; the other screens stay a Tab away
         },
     };
 }

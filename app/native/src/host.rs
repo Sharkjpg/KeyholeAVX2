@@ -117,10 +117,11 @@ pub fn follow(app: AppHandle, host: Arc<Host>) {
             host.waiting.store(what == "claude", SeqCst);
             crate::one::waits(what == "claude"); // a second start says why it does not start (one.rs)
         } else if let Some(kind) = said["dialog"].as_str() {
-            let (app, host, file, id, from) = (app.clone(), Arc::clone(&host), kind == "file", said["id"].clone(), said["from"].as_str().unwrap_or("").to_string());
+            let (app, host, file, id) = (app.clone(), Arc::clone(&host), kind == "file", said["id"].clone());
+            let [from, title] = ["from", "title"].map(|word| said[word].as_str().unwrap_or("").to_string());
             // A dialog waits for the person: on a thread of its own, so that the host's other lines are read meanwhile.
             std::thread::spawn(move || {
-                let path = dialog(&app, file, &from);
+                let path = dialog(&app, file, &from, &title);
                 host.answer(&serde_json::json!({ "id": id, "path": path }).to_string());
             });
         }
@@ -131,18 +132,18 @@ pub fn follow(app: AppHandle, host: Arc<Host>) {
     }
 }
 
-/// Windows' dialog for a folder, or with `file` for a GGUF file (a LoRA adapter), in front of the window and opened at
-/// `from`: the path chosen, or "" if it was cancelled.
-fn dialog(app: &AppHandle, file: bool, from: &str) -> String {
+/// Windows' dialog for a folder, or with `file` for a GGUF file (unsloth's .gguf_file too), in front of the window, opened at
+/// `from` and titled `title`, which says what it is for: the path chosen, or "" if it was cancelled.
+fn dialog(app: &AppHandle, file: bool, from: &str, title: &str) -> String {
     let Some(window) = app.get_webview_window("main") else { return String::new() };
     let mut asked = app.dialog().file().set_parent(&window);
     if !from.is_empty() {
         asked = asked.set_directory(from);
     }
     let chosen = if file {
-        asked.set_title("A LoRA adapter").add_filter("GGUF files", &["gguf"]).add_filter("All files", &["*"]).blocking_pick_file()
+        asked.set_title(title).add_filter("GGUF files", &["gguf", "gguf_file"]).add_filter("All files", &["*"]).blocking_pick_file()
     } else {
-        asked.set_title("Choose a folder").blocking_pick_folder()
+        asked.set_title(title).blocking_pick_folder()
     };
     chosen.and_then(|path| path.into_path().ok()).map(|path| path.display().to_string()).unwrap_or_default()
 }

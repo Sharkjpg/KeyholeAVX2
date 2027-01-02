@@ -12,6 +12,8 @@ const columns = sign => (WIDE.test(sign) ? 2 : /^[\p{M}\u200b-\u200d\u2060\ufeff
 
 /** Words with nothing in them that a terminal would obey, or that would show in another order than it stands: a tab is spaces, a line's end stays, any other control a dot. */
 export const clean = words => String(words ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "·");
+/** The same with no line's end either, sign for sign: what every word passes on its way to the screen (cells.mjs), whether or not it was cleaned before. */
+export const bare = words => words.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "·");
 /** Words as their signs, each with the columns it takes. */
 export const signs = words => (PLAIN.test(words) ? [...words].map(sign => [sign, 1]) : [...graphemes.segment(words)].map(g => [g.segment, columns(g.segment)]));
 /** How many columns words take. */
@@ -45,8 +47,6 @@ export function cut(line, n) {
 }
 /** A line of exactly `n` columns. */
 export const pad = (line, n, style = "") => { const c = cut(line, n), left = n - size(c); return left > 0 ? [...c, [" ".repeat(left), style]] : c; };
-/** Two lines on one of `n` columns, the second at its end; the first is cut where both do not fit. */
-export const ends = (left, right, n) => { const r = cut(right, n), l = cut(left, Math.max(0, n - size(r) - 1)); return [...l, [" ".repeat(Math.max(0, n - size(l) - size(r))), ""], ...r]; };
 
 /** A line as lines of at most `n` columns, broken between words, and inside one that is longer than a line. `hang`: what each line but the first begins with.
  *  `exact`: broken where a line is full, with every space kept: code. */

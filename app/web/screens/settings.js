@@ -48,17 +48,19 @@ const elsewhere = word => el("section", { class: "card setting-group", "aria-lab
 /** The Settings screen, for a start of the mode `word` (the one chosen on the Engine screen). */
 export function drawSettings(root, word) {
     const app = page.state.app, s = app.settings, schema = app.schema ?? [], at = scope(app, word);
-    const running = ["waiting", "starting", "loading", "ready"].includes(app.phase), pick = (app.modes ?? []).find(m => m.word === word);
+    const running = ["waiting", "starting", "loading", "ready"].includes(app.phase), pick = (app.modes ?? []).find(m => m.word === word), own = F.ownOf(app, word);
+    const start = pick ? `${pick.file}, ${pick.mode.toLowerCase()}` : own && `${F.nameOf(own)}, exact`; // what the settings are shown for
     // The MCP servers' states move by themselves: while a field of their card is typed in, they wait for its end.
     if (!typing()) servers = JSON.stringify(app.mcp);
-    const key = JSON.stringify([s, app.saved, app.absent, schema, word, settingsVersion(), app.fits?.byFile, servers, app.switches, app.stale, running, sure, pick?.file, app.phase]);
+    const key = JSON.stringify([s, app.saved, app.absent, schema, word, settingsVersion(), app.fits?.byFile, servers, app.switches, app.stale, running, sure, start, app.phase]);
     if (root.dataset.screen === "settings" && key === drawnFor) return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [key, "settings"];
     const { view, advanced: deep } = grouped(schema);
     const mine = keep(view, at.word, true), mineDeep = keep(deep, at.word, true), theirs = F.exactAlone(at.word) ? [] : keep([...view, ...deep], at.word, false);
     advancedAuto = mineDeep.some(([, items]) => items.some(item => away(item, at)));
-    const n = changed(at), typed = filterBox()?.value ?? query;
-    const box = el("input", { type: "search", "data-name": "settings-filter", value: typed, placeholder: "Find a setting", "aria-label": "Find a setting by its name or its words", "aria-keyshortcuts": "Control+F /", spellcheck: false,
+    const n = changed(at);
+    query = filterBox()?.value ?? query;
+    const box = el("input", { type: "search", "data-name": "settings-filter", value: query, placeholder: "Find a setting", "aria-label": "Find a setting by its name or its words", "aria-keyshortcuts": "Control+F /", spellcheck: false,
         oninput: e => { query = e.target.value; refilter(root); },
         onkeydown: e => {
             if (e.key === "Escape" && e.target.value) { e.preventDefault(); e.target.value = query = ""; refilter(root); }
@@ -75,7 +77,7 @@ export function drawSettings(root, word) {
         el("div", { class: "settings-bar" },
             el("label", { class: "search settings-find" }, sign("search", 14), box, el("kbd", { "aria-hidden": "true" }, "/")),
             el("span", { class: "settings-count small muted", "aria-live": "polite" }),
-            pick && el("span", { class: "settings-for small muted" }, "For ", el("b", {}, `${pick.file}, ${pick.mode.toLowerCase()}`), " · ",
+            start && el("span", { class: "settings-for small muted" }, "For ", el("b", {}, start), " · ",
                 el("button", { type: "button", class: "link", title: "Choose another start on the Engine screen", onclick: () => redraw.go("engine") }, "another start"))),
         mcpCard(app, again),
         el("div", { class: "setting-cards" }, mine.map(g => block(g, at)), elsewhere(word)),
@@ -87,12 +89,14 @@ export function drawSettings(root, word) {
         theirs.length > 0 && el("details", { class: "others fold", open: others, ontoggle: e => { if (!words().length) others = e.target.open; } },
             el("summary", {}, el("span", { class: "fold-name" }, `${count(theirs)} settings for other modes`)),
             el("div", { class: "setting-cards" }, theirs.map(g => block(g, at)))),
-        el("p", { class: "settings-none muted", hidden: true }, "No setting has these words."));
-    root.firstElementChild.classList.add("settings-screen");
-    query = typed;
-    const kept = filterBox();
-    if (kept && document.activeElement === kept) kept.setSelectionRange(kept.value.length, kept.value.length);
-    refilter(root);
+        el("p", { class: "settings-none muted", hidden: true }, "No setting has these words."),
+        // With the drawing, which comes later than this call where the person scrolls meanwhile (parts.js).
+        () => {
+            root.firstElementChild.classList.add("settings-screen");
+            box.value = query; // as it is by then
+            if (document.activeElement === box) box.setSelectionRange(box.value.length, box.value.length);
+            refilter(root);
+        });
 }
 
 // Ctrl+F, or / where no field is being typed in, puts the focus in the filter while the Settings screen is shown.

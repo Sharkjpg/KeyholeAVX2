@@ -24,9 +24,12 @@ export function logOf(file) {
         return lines;
     };
 }
+let folded = { lines: null, n: 0, all: [] }; // the lines drawn last, folded for that width: most pictures are of the same ones
 /** Draws it, `up` lines back from its end, of the `most` there were then; gives both as they are now. */
 export function log(c, { lines, up, most: before }) {
-    const n = c.w - 4, room = c.h - 4, all = lines.flatMap(l => wrap([[l, colours(l)]], n, { hang: [["    ", ""]] })), most = Math.max(0, all.length - room), at = Math.min(up && before != null ? up + Math.max(0, most - before) : up, most);
+    const n = c.w - 4, room = c.h - 4;
+    if (folded.lines !== lines || folded.n !== n) folded = { lines, n, all: lines.flatMap(l => wrap([[l, colours(l)]], n, { hang: [["    ", ""]] })) };
+    const { all } = folded, most = Math.max(0, all.length - room), at = Math.min(up && before != null ? up + Math.max(0, most - before) : up, most);
     frame(c, 0, 1, c.w, c.h - 2, { title: "The engine's log", right: [[`${lines.length.toLocaleString("en-US")} lines`, "dim"]], foot: at ? [[`↓ ${at} more`, "orange"]] : null });
     all.slice(most - at, most - at + room).forEach((l, i) => c.line(2, 2 + i, l, n));
     if (!all.length) c.line(3, 3, [["Nothing yet: the engine writes it from its start on.", "dim"]], n);

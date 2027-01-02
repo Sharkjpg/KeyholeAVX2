@@ -472,6 +472,27 @@ try {
         assert.strictEqual(anew.view().phase, "downloading");
         assert.deepStrictEqual([(await done(anew)).phase, fs.statSync(program).mode & 0o700, state(fourth)], ["ready", 0o700, OLD_STATE]);
     }
+    // Another program that has what came open for a moment, as an antivirus does that looks through it: the version unpacked
+    // is moved to its place once that is allowed, and an archive that cannot be deleted yet makes no failure of the update.
+    {
+        const busy = release6("Keyhole-i"), itB = setup(busy), { renameSync, rmSync } = fs, refusals = { rename: 2, rm: 2 };
+        const held = (kind, mine) => { if (mine && refusals[kind]-- > 0) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }); };
+        fs.renameSync = (from, to) => { held("rename", String(from).includes(path.join(".update", "part"))); return renameSync(from, to); };
+        fs.rmSync = (target, how) => { held("rm", String(target).includes("keyhole-update-")); return rmSync(target, how); };
+        try {
+            itB.install(ninth());
+            assert.deepStrictEqual(await done(itB), { phase: "ready", version: "9.9.9" });
+            for (let i = 0; i < 100 && left(busy).length; i++) await new Promise(r => setTimeout(r, 25));
+        } finally {
+            Object.assign(fs, { renameSync, rmSync });
+        }
+        assert.deepStrictEqual([inside(path.join(busy, ".update", "Keyhole-9.9.9"), PROGRAM), left(busy), refusals.rename < 1 && refusals.rm < 1], ["9.9.9", [], true]);
+    }
+    // Keyhole's folder and the temporary one named in letters that no one PC's older encoding has all of: Windows' tar, given
+    // such a path on its command line, could not open the archive.
+    const named = release6("Keyhole-\u0141\u5143\u0414"), itN = installer({ home: named, fetch: download, scratch: WINDOWS ? path.join(home, "scratch-\u0141\u5143\u0414") : undefined, keys });
+    itN.install(ninth());
+    assert.deepStrictEqual([await done(itN), inside(path.join(named, ".update", "Keyhole-9.9.9"), PROGRAM)], [{ phase: "ready", version: "9.9.9" }, "9.9.9"]);
     // The checker gives the page whether this app can update to the release it shows, and how its update stands.
     const withInstall = updateChecker({ file, version: "0.1.6", fetch: async () => reply(answer("9.9.11")), install: setup() });
     await withInstall.start();

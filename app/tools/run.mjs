@@ -62,7 +62,13 @@ export function hear(child, take) {
  *  PLACED_MS is ended at that age: one that has not yet put the program into its job leaves it behind, never begun and in
  *  no job, until the person signs out (4 of 200 commands stopped in their first 80 ms). */
 export function endTree(child, { program, env, shell, jobbed, since = 0 }) {
-    const end = pids => new Promise(resolve => spawn("taskkill", ["/F", "/T", ...pids.flatMap(pid => ["/PID", String(pid)])], { stdio: "ignore", windowsHide: true }).on("error", resolve).on("close", resolve));
+    // Each number once, and not that of a shell that has ended by itself meanwhile: the number may be another program's by then.
+    const end = pids => new Promise(resolve => {
+        const own = new Set(pids);
+        if (child.exitCode !== null || child.signalCode !== null) own.delete(child.pid);
+        if (!own.size) return resolve();
+        spawn("taskkill", ["/F", "/T", ...[...own].flatMap(pid => ["/PID", String(pid)])], { stdio: "ignore", windowsHide: true }).on("error", resolve).on("close", resolve);
+    });
     if (!WINDOWS) { try { process.kill(-child.pid, "SIGKILL"); } catch {} return Promise.resolve(); }
     if (jobbed) return new Promise(resolve => {
         child.once("exit", resolve);
@@ -107,7 +113,7 @@ export function run(program, args, { seconds, signal, env, shell, job, keep }) {
         const said = output(keep), rest = hear(child, said.take);
         let why = "";
         const kill = reason => {
-            if (why || !child.pid) return;
+            if (why || !child.pid || child.exitCode !== null || child.signalCode !== null) return; // one that has ended is not ended again, nor said to have been
             why = reason;
             endTree(child, { program, env, shell, jobbed, since });
         };

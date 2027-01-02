@@ -8,7 +8,7 @@
 // again where a file has changed, where the release is another, and after a download, which may have brought what the file lacked.
 import fs from "node:fs";
 import path from "node:path";
-import { FAMILIES } from "../engine/modes.mjs";
+import { FAMILIES, longestOf } from "../engine/modes.mjs";
 import { ownFiles, ownWord } from "../settings.mjs";
 import { MODELS } from "./catalog.mjs";
 
@@ -44,7 +44,7 @@ function fitOf(family, said) {
 export function entry(p, said = null) {
     const family = FAMILIES[p.family], model = modelOf(p.family), size = said?.gb ? Math.round(said.gb * 1e9) : 0;
     return { id: ownWord(p), name: p.name, own: p.id, path: p.model, folder: path.dirname(p.model), of: model?.id ?? "", family: model?.name ?? "", familyShort: model?.short ?? model?.name ?? "", kind: family?.kind ?? "",
-        quant: packings(family, said), size, shards: [], modes: [{ word: ownWord(p), name: "Exact" }], fit: fitOf(p.family, said) };
+        quant: packings(family, said), size, shards: [], longest: longestOf(p.family), modes: [{ word: ownWord(p), name: "Exact" }], fit: fitOf(p.family, said) };
 }
 /** What of a model's extras a start of `p` would not find, by the catalog's ids: those of a kind that the engine found none of, where the file does not go
  *  without by the person's choice. Downloaded, the engine finds them in the models' folder. */
@@ -56,7 +56,7 @@ export function lacking(p, said) {
 /** Keeps what the engine says of each file of one's own. `list()`: the settings' `own`; `ask(files)`: the engine's check of one (inspect.mjs); `kept`: the file it is
  *  kept in; `release`: the app's version; `learned(id, family)`: a file's family, as the check found it; `tell()`: the page is told. */
 export function keeper({ list, ask, kept, release, learned = () => {}, tell = () => {} }) {
-    let all = {}, looking = null, more = false, now = "";
+    let all = {}, looking = null, after = false, more = false, now = ""; // after: another look was asked for during this one, and more: one with `again`
     try { all = JSON.parse(fs.readFileSync(kept, "utf8")); } catch {}
     // The host's view is made many times a minute, and a file may lie on a network drive that does not answer: a look at one stands for a second, and one that
     // took long for a hundred times as long.
@@ -85,8 +85,10 @@ export function keeper({ list, ask, kept, release, learned = () => {}, tell = ()
         now = p.id;
         tell();
         try {
+            // The engine names the file in whatever it says of it. Without that it has said nothing (it took too long, or its
+            // program was not there): kept as the file's answer, no start could be made of it, and nobody would ask again.
             const answer = await ask(ownFiles(p, false));
-            put(p.id, of, answer);
+            if (answer.name) put(p.id, of, answer);
             if (FAMILIES[answer.family] && answer.family !== p.family) learned(p.id, answer.family);
             return answer;
         } finally {
@@ -94,16 +96,17 @@ export function keeper({ list, ask, kept, release, learned = () => {}, tell = ()
             tell();
         }
     }
-    /** Asks about those not asked yet, one after another; with `again`, about each that lacks something a download may have brought. */
+    /** Asks about those not asked yet, one after another; with `again`, about each that lacks something a download may have brought. A look asked for during one comes after it:
+     *  a file may have been changed behind its turn. */
     function look(again = false) {
-        if (looking) { more ||= again; return looking; }
+        if (looking) { [after, more] = [true, more || again]; return looking; }
         looking = (async () => {
             do {
                 const anew = again || more;
-                more = false;
+                after = more = false;
                 for (const p of list()) if (stamp(p.model) && (!said(p) || (anew && lacking(p, said(p)).length))) await check(p).catch(() => {});
                 again = false;
-            } while (more);
+            } while (after);
         })().finally(() => { looking = null; });
         return looking;
     }

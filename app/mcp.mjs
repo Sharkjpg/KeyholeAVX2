@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { fold } from "./common.mjs";
+import { WINDOWS, fold } from "./common.mjs";
 import { OLDER, SPOKEN } from "./mcp/client.mjs";
 import { CLAUDE, NAME, OWN, expand, servers } from "./mcp/config.mjs";
 import { failure, offer, room, said, size } from "./mcp/offer.mjs";
@@ -48,8 +48,8 @@ function serve(name, files, { ctx, of }) {
         if (hello) write({ method: "notifications/tools/list_changed" });
         for (const id of subscriptions) write({ method: "notifications/tools/list_changed", params: { _meta: { [SUBSCRIPTION]: id } } });
     };
-    let shown = "";
-    const kept = pool({ changed: () => { const link = kept.held(name), now = link ? JSON.stringify(offered(link).tools) : shown; if (now !== shown) { shown = now; told(); } } });
+    let shown = "", pid = 0; // what the client was last offered, and the server's process, once it runs
+    const kept = pool({ changed: () => { const link = kept.held(name), now = link ? JSON.stringify(offered(link).tools) : shown; pid = link?.pid ?? pid; if (now !== shown) { shown = now; told(); } } });
     if (found.server) kept.want([{ name, key: "the one", server: found.server }]);
     const offered = link => offer([{ name, tools: link.tools, instructions: link.instructions }], { chars: Math.floor(room(ctx) / of), serving: true });
     async function ready() {
@@ -107,7 +107,11 @@ function serve(name, files, { ctx, of }) {
         }
         const reply = await answer(m.method, m.params, m.id).then(result => ({ result }), e => ({ error: { code: e.code ?? -32603, message: e.message, ...(e.data && { data: e.data }) } }));
         write({ id: m.id, ...reply });
-    }).on("close", () => kept.close().then(() => process.exit(0)));
+    }).on("close", leave);
+    // Claude Code ends this one by a signal, moments after it has closed its input. That signal is the server's too, which was
+    // left running where it goes on without its input; on Windows, where a signal is a hard end, one behind cmd still is.
+    function leave() { kept.close().then(() => process.exit(0)); }
+    if (!WINDOWS) for (const sign of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sign, () => { try { if (pid) process.kill(-pid, sign); } catch {} leave(); });
 }
 
 if (process.argv[1] && fold(fs.realpathSync(process.argv[1])) === fold(fileURLToPath(import.meta.url))) {

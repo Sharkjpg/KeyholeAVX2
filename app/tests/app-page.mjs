@@ -6,6 +6,7 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,7 +87,8 @@ const fetch = async (url, init) => {
 // This PC's network adapters as the app reads them (app/engine/lan.mjs), scratch ones: a home network's cable, Hyper-V's
 // switch for WSL and a VPN's tunnel, so that the pictures show the addresses other devices are let in at, and not.
 const nic = (address, mac) => ({ address, netmask: "255.255.255.0", family: "IPv4", mac, internal: false, cidr: `${address}/24` });
-const nics = () => ({ Ethernet: [nic("192.168.1.23", "9c:6b:00:01:02:03")], "vEthernet (WSL (Hyper-V firewall))": [nic("172.24.32.1", "00:15:5d:01:02:03")],
+let wireless = false; // the cable pulled, and this PC in the network by its wireless card
+const nics = () => ({ ...(wireless ? { "Wi-Fi": [nic("192.168.1.77", "9c:6b:00:01:02:04")] } : { Ethernet: [nic("192.168.1.23", "9c:6b:00:01:02:03")] }), "vEthernet (WSL (Hyper-V firewall))": [nic("172.24.32.1", "00:15:5d:01:02:03")],
     Tailscale: [nic("100.101.102.103", "00:00:00:00:00:00")] });
 // The app's last run, as one that did not close leaves it (app/logs.mjs, `lastRun`): its log kept under results/cache/logs.
 // What the page opens on this PC is noted here, in place of Explorer.
@@ -94,7 +96,7 @@ const crashLog = path.join(box.repo, "results", "cache", "logs", "app-2026-12-18
 fs.mkdirSync(path.dirname(crashLog), { recursive: true });
 fs.writeFileSync(crashLog, "app: the host ends on a failure that nothing caught\n");
 const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch, nics, others: async () => 840e6,
+    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch, nics, others: async () => 840e6, every: { networks: 300, saved: 5000 },
         crashed: { since: Date.now() - 3600e3, log: crashLog }, shows: (target, file) => shownLogs.push([target, file]) } }); // no Claude Code configuration: no MCP server to choose
 const page = await open(host.url + "/", box.home, { width: 1240, height: 900 });
 const shot = async name => { if (shots) await page.shot(path.join(shots, name + ".png")); };
@@ -177,6 +179,21 @@ try {
         document.querySelectorAll(".screen .setting-group, .screen .settings-card").length, ${field("all-settings")}.textContent]`), [["ramGb", "vision", "lora35"], true, "RAM", 0, "All settings"]);
     // What the mode does. Faster reading is no choice of this page: the Settings have its switch.
     assert.deepStrictEqual(await page.run(`[document.querySelector(".modes-row").textContent, /Faster reading/.test(document.querySelector(".screen").textContent)]`), ["ModeExactthis file's one modeEvery expert a token picks is computed, and one on the drive is waited for: nothing is left out.", false]);
+    // The RAM set by hand to less than holds the file: the row's words go by it as its counts do, and so does the RAM's note, which says nothing where the GB that this PC's own figure has to
+    // spare alone is missing. The thinking is as long as its cap.
+    const ownRam = +(await page.run(`${field("ramGb")}.value`)), byHand = [];
+    for (const [ramGb, think] of [[8, 2048], [ownRam - 1, 0], [null, null]]) {
+        assert.strictEqual(await asHost("/api/app/settings", { set: { ramGb, think } }), 200);
+        await page.until(`${field("ramGb")}.value === "${ramGb ?? ownRam}"`, `${ramGb} GB of RAM`);
+        byHand.push(await page.run(`[document.querySelector(".spread-source .fit").textContent.replace(/\\d+/, "N"), ${SPREAD}[2].replace(/[\\d,]+ at/, "N at"), !!${field("ram-short")}, document.querySelector(".hint-line").textContent.split(".")[0]]`));
+    }
+    assert.deepStrictEqual(byHand, [["Reads up to N GB from the drive. ", "Drive 0 · N at 128k full, 4 GB", true, "Thinking up to 2,048 tokens"],
+        ["Fits this PC: no token reads the drive. ", "Drive 0", false, "Thinking up to 32,768 tokens"], ["Fits this PC: no token reads the drive. ", "Drive 0", false, "Thinking up to 16,384 tokens"]]);
+    // OpenCode's settings are the host's to change once an engine runs: before, the card says so and looks for nothing.
+    await page.run(`${field("connect-opencode")}.click()`);
+    await sleep(300);
+    assert.deepStrictEqual(await page.run(`[${field("opencode-later")}?.textContent, document.querySelectorAll(".connect-card .notice").length]`), ["The button for it and the lines are here once the engine runs.", 0]);
+    await page.run(`${field("connect-vscode")}.click()`);
     // Before the first start (no load kept): one sentence of what the engine does with the chosen file on this PC.
     assert.match(await page.run(`[...document.querySelectorAll(".screen-head .lede")].map(l => l.textContent).join("|")`),
         /^Qwen4-35B-A3B-UD-IQ4_XS is 32 GB( and this PC's card holds \d+ GB)?: the engine keeps the experts it uses most in VRAM, (more in RAM, and reads the rest from the drive when a token picks them|the others in RAM, so no token reads the drive)\.$/);
@@ -516,6 +533,18 @@ try {
     assert.deepStrictEqual([opened, dds[0], dds[2], dds[3]], [true, `${url}/v1`, "scripted", `${ctx.toLocaleString("en-US")} tokens; replies up to ${out.toLocaleString("en-US")}`]);
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.ok(yaml.includes(`    model: scripted\n    apiBase: ${url}/v1\n`) && yaml.endsWith(`contextLength: ${ctx}\n      maxTokens: ${out}`), yaml);
+    // Settings changed since the start, each with its value then and now, a fraction as it is.
+    assert.strictEqual(await asHost("/api/app/settings", { set: { spareGb: 1.2, presence: 1.5 } }), 200);
+    await page.until(`document.querySelector('[data-name="changed"]')`, "the notice of changed settings");
+    assert.strictEqual(await page.run(`document.querySelector('[data-name="changed"]').textContent`), "Changed since this engine started: Room left on the GPU for other programs: 0.6 GB → 1.2 GB; Presence penalty: 0 → 1.5. Restart now to take them.");
+    assert.strictEqual(await asHost("/api/app/settings", { set: { spareGb: null, presence: null } }), 200);
+    await page.until(`!document.querySelector('[data-name="changed"]')`, "the notice to go");
+    // Drawn again twice a second, the screen stays where the person has scrolled it, and every button keeps the focus, one out of view too.
+    for (const [name, top] of [["connect-continue", 0], ["connect-fold", 0], ["Copy Model", 0], ["restart-choices", 200]]) {
+        await page.run(`document.querySelector('[data-name="${name}"]').focus(); document.querySelector(".screen").scrollTop = ${top}`);
+        await sleep(1000);
+        assert.deepStrictEqual(await page.run(`[document.querySelector(".screen").scrollTop, document.activeElement.dataset.name]`), [top, name]);
+    }
     await page.run(`document.querySelector('[data-name="connect-aider"]').click()`);
     const [, , [shell, metadata]] = await told();
     assert.deepStrictEqual([shell.split("\n")[2], JSON.parse(metadata)], [`aider --model openai/scripted`,
@@ -594,9 +623,12 @@ try {
     await page.until(`!window.held.isConnected`, "the Engine screen drawn again once the selection is let go");
     await page.key("Escape");
     assert.strictEqual(await page.run(`document.querySelector(".screen").hidden`), true);
+    await think("xhigh"); // beside Send, since the engine's start
+    await page.until(`document.querySelector(".running-chip").textContent.includes("xhigh")`, "another effort in the chat");
     await page.run(clickText(".place", "Engine"));
     await page.click("Restart with other choices");
     await page.until(`${field("start")}?.textContent === "Restart with these"`, "the restart's choices");
+    assert.strictEqual(await page.run(`${field("effort-xhigh")}.getAttribute("aria-pressed")`), "true"); // the chat's effort now, not the last start's
     // Auto is a choice, not the lack of one: picked after a start at 32,768, it stays through the drawings that follow.
     await pick("context", 0);
     await page.run(`${field("effort-medium")}.click()`);
@@ -625,6 +657,11 @@ try {
     await sleep(1500);
     assert.deepStrictEqual(await page.run(`[document.activeElement === ${field("folder")}, ${field("folder")}.value]`), [true, "D:\\half typed"]);
     await page.run(`(() => { const f = ${field("folder")}; f.value = f.title; f.blur(); })()`);
+    await page.click("Cancel");
+    // "Start…" of a file on the Models screen (own.js) leads to these choices too while an engine runs, with the file chosen.
+    await page.run(`import("/ui/page.js").then(({ redraw }) => redraw.start("qwen-exact"))`);
+    await page.until(`${field("start")}?.textContent === "Restart with these" && ${CHOSEN_WORD} === "qwen-exact"`, "the restart's choices from another screen");
+    await pick("mode", "qwen");
     await page.click("Cancel");
     // With the engine serving, the Benchmark tab says that it stops first; while it writes a reply, that the reply goes with it, and Tune asks before it does so.
     await page.run(clickText(".place", "Benchmark"));
@@ -659,6 +696,10 @@ try {
         [`${planned}/v1`, planned, true, true]);
     assert.deepStrictEqual(await page.run(contrast([".connect-card .segments button", ".connect-card .small", ".connect-card .fact dd"])), []);
     await shot("6g-start-other-device-dark");
+    wireless = true;
+    await page.until(`document.querySelector('[data-name="connect-lan-at"]').textContent.startsWith("Let in at 192.168.1.77 (Wi-Fi) once the engine runs")`, "this PC's new address");
+    wireless = false;
+    await page.until(`document.querySelector('[data-name="connect-lan-at"]').textContent.startsWith("Let in at 192.168.1.23 (Ethernet)")`, "the first one again");
     await page.run(`document.querySelector('[data-name="connect-here"]').click()`);
     // Swift's IQ4_XS here too, its second part one file with UD-IQ4_XS's (a hard link, as a download of either makes it
     // where the other is here).
@@ -672,7 +713,7 @@ try {
     const looked = `[...document.querySelectorAll(".pc-sum .link")].some(b => b.textContent.startsWith("look again"))`;
     // One model is shown at a time, and one file or extra of it in the panel: a tab, then a row or an extra's button.
     const tab = async name => { await page.run(`document.querySelector("[data-name='${name}']").click()`); await page.until(`document.querySelector("[data-name='${name}']").getAttribute("aria-pressed") === "true"`, name); };
-    const family = async id => { await tab(`family-${id.replace(/^(qwen4-35b|muse-glimmer)-.+/, "$1")}`); if (await page.run(`!!document.querySelector("[data-name='kind-${id}']")`)) await tab(`kind-${id}`); };
+    const family = async id => { await tab(`family-${id.replace(/^(qwen4-35b|muse-glimmer|nemochonk)-.+/, "$1")}`); if (await page.run(`!!document.querySelector("[data-name='kind-${id}']")`)) await tab(`kind-${id}`); };
     const shown = async id => { await page.run(`(document.querySelector("[data-name='file-${id}']") ?? document.querySelector("[data-name='part-${id}']")).click()`); await page.until(`document.querySelector("[data-panel='${id}']")`, `the panel of ${id}`); };
     const SHOWN = `[document.querySelectorAll(".model tr.file").length, [...document.querySelectorAll(".model tr.file.here b")].map(b => b.textContent), [...document.querySelectorAll(".part.here b")].map(b => b.textContent)]`;
     await page.until(`document.querySelectorAll(".family").length === 4 && document.querySelector("[data-name='kind-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
@@ -708,10 +749,21 @@ try {
             "· 3 files here, 155 GB"]);
     // Swift's table names its publisher's own distances, from the BF16 parent; the stock model's, the 8-bit file's.
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='sort-near']").textContent, document.querySelector("[data-file='Swift-Qwen4-35B-A3B-IQ4_XS'] .file-near").textContent]`), ["From BF16", "KLD 0.0668"]);
-    const without = "Without Qwen4-35B-A3B's drafting head, replies come slower; without Qwen4-35B-A3B's vision file, the model does not see pictures. Download them, 2.9 GB";
-    const uses = "Its starts use Qwen4-35B-A3B's drafting head and vision file, listed under Qwen4-35B-A3B.", extrasLines = [];
-    for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk", "muse-glimmer"]) { await family(id); extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`)); }
-    assert.deepStrictEqual(extrasLines, ["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", uses, uses, without, null, null, null]);
+    // The extras stand on the tab of every kind, for each uses the original's; where a file of the kind is here, a line says what its starts lack without them.
+    const without = "Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", extrasLines = [], strips = [];
+    for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk", "nemochonk-unc", "muse-glimmer", "muse-glimmer-unc"]) {
+        await family(id);
+        extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`));
+        strips.push(await page.run(`[...document.querySelectorAll(".parts-strip .part b")].map(b => b.textContent).join(", ")`));
+    }
+    assert.deepStrictEqual(extrasLines, [without, null, null, without, null, null, null, null, null]);
+    const [ofQwen, ofNemo] = ["the drafting head, the drafting head's 4-bit copy, the vision file", "the drafting head, the vision file"];
+    assert.deepStrictEqual(strips, [ofQwen, ofQwen, ofQwen, ofQwen, strips[4], ofNemo, ofNemo, "the draft model, the vision file", "the draft model, the vision file"]);
+    // One of them shows in the panel, as the original's, and the tab stays.
+    await family("qwen4-35b-swift");
+    await page.run(`document.querySelector("[data-name='part-mmproj-F16']").click()`);
+    await page.until(`document.querySelector("[data-panel='mmproj-F16']")`, "the vision file's panel");
+    assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='kind-qwen4-35b-swift']").getAttribute("aria-pressed"), document.querySelector(".file-panel .panel-kind").textContent, document.querySelectorAll(".model tr.file").length]`), ["true", "Qwen4-35B-A3B, a part of it", 7]);
     // Files that another program has here already (app/models/elsewhere.mjs; here Hugging Face's cache, of a home of the
     // check's own): a line names them, with Use it, and so do the file's row or its panel; what a download would fetch does
     // not count them. One whose bytes are others is read, not used, and said so. Import from a folder looks through a folder
@@ -756,11 +808,31 @@ try {
         await page.until(`document.querySelector(".file-panel [data-name=own-start]") && !document.querySelector("[data-name=models-offered]")`, "the file added, and shown");
         assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=family-own]").getAttribute("aria-pressed"), [...document.querySelectorAll(".mfiles tbody tr")].map(r => [...r.children].map(c => c.textContent)), document.querySelector(".file-panel h2").textContent, document.querySelectorAll(".parts-strip, .model-pick, .kind").length]`),
             ["true", [["Muse-Glimmer-1.5-30B-RP-Q4_K_MMuse-Glimmer-1.5-30B", "11 GB", await page.run(`document.querySelector(".mfiles .file-fit").textContent`), "here"]], "Muse-Glimmer-1.5-30B-RP-Q4_K_M", 0]);
+        // One that the host does not take off the list, since it is the one that runs, stays in the panel with why; no other file's panel says it.
+        const second = path.join(empty, "Muse-Glimmer-1.5-30B-Tales-Q4_K_M.gguf"), SAID = `[document.querySelector(".file-panel h2").textContent, document.querySelector(".file-panel .file-said")?.textContent ?? ""]`;
+        fs.writeFileSync(second, "muse");
+        assert.strictEqual(await asHost("/api/app/own-add", { file: second }), 200);
+        await page.until(`document.querySelectorAll(".mfiles tbody tr").length === 2`, "a second file of one's own");
+        await page.run(`document.querySelectorAll(".mfiles tbody .file-pick")[1].click()`);
+        await page.run(`(() => { const real = window.fetch; window.fetch = (at, o) => String(at).endsWith("/api/app/own-delete") ? Promise.resolve(new Response('{"error":"it is the model that runs now: stop it first"}', { status: 409 })) : real(at, o); document.querySelector("[data-name=own-remove]").click(); setTimeout(() => (window.fetch = real), 200); })()`);
+        await page.until(`document.querySelector(".file-panel .file-said")`, "the refusal");
+        assert.deepStrictEqual(await page.run(SAID), ["Muse-Glimmer-1.5-30B-Tales-Q4_K_M", "it is the model that runs now: stop it first."]);
+        await sleep(300);
+        await page.run(`document.querySelectorAll(".mfiles tbody .file-pick")[0].click()`);
+        assert.deepStrictEqual(await page.run(SAID), ["Muse-Glimmer-1.5-30B-RP-Q4_K_M", ""]);
+        await page.run(`document.querySelectorAll(".mfiles tbody .file-pick")[1].click()`);
+        await page.run(`document.querySelector("[data-name=own-remove]").click()`);
+        await page.until(`document.querySelectorAll(".mfiles tbody tr").length === 1`, "the second file off the list");
         await page.run(`document.querySelector(".file-panel [data-name=own-start]").click()`);
         await page.until(`document.querySelector("[data-name=own-change]")`, "the Start page with it");
-        assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=file]").selectedOptions[0].textContent, document.querySelector("[data-name=file]").selectedOptions[0].parentElement.label, [...document.querySelector("[data-name=file]").options].at(-1).textContent,
+        assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=file]").selectedOptions[0].textContent, document.querySelector("[data-name=file]").selectedOptions[0].parentElement.label, [[...document.querySelector("[data-name=file]").options].at(-1).textContent, document.querySelector(".file-choice [data-name=own-add]").textContent].join(", "),
             document.querySelector(".file-facts").textContent, document.querySelector(".own-beside").textContent, document.querySelectorAll(".spread").length, document.querySelector("[data-name=start]").disabled, [...document.querySelectorAll("[data-name^=effort-]")].map(b => b.textContent)]`),
-            ["Muse-Glimmer-1.5-30B-RP-Q4_K_M", "Your own files", "Add a file of your own…", "11 GB · Muse-Glimmer-1.5-30B · IQ3_XXS and Q4_K", "draft model none found · vision file none found · Change…", 1, false, ["low", "medium", "high", "xhigh"]]);
+            ["Muse-Glimmer-1.5-30B-RP-Q4_K_M", "Your own files", "Muse-Glimmer-1.5-30B-RP-Q4_K_M, Add a file…", "11 GB · Muse-Glimmer-1.5-30B · IQ3_XXS and Q4_K", "draft model none found · vision file none found · Change…", 1, false, ["low", "medium", "high", "xhigh"]]);
+        await page.run(clickText(".place", "Settings"));
+        await page.until(`document.querySelector(".settings-screen")`, "the Settings for it");
+        assert.strictEqual(await page.run(`document.querySelector(".settings-for b")?.textContent`), "Muse-Glimmer-1.5-30B-RP-Q4_K_M, exact");
+        await page.run(clickText(".place", "Engine"));
+        await page.until(`document.querySelector("[data-name=own-change]")`, "the Start page with it again");
         await page.run(`document.querySelector("[data-name=own-change]").click()`);
         await page.until(`document.querySelector("[data-name=own-delete]")`, "the fold of its files");
         assert.deepStrictEqual(await page.run(contrast([".own-beside", ".own .field-row > span", ".own-at", ".own button"])), []);
@@ -812,6 +884,7 @@ try {
     await page.until(`document.querySelector(".file-panel .file-state")?.textContent.startsWith("paused at")`, "the part of a download");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".file-panel .file-state .muted").textContent, [...document.querySelectorAll(".file-panel .file-state .btn")].map(b => b.textContent), ${Q5}.querySelector(".check-sign").className, ${Q5}.querySelector(".file-do").textContent]`),
         ["paused at 5.0 GB of 42 GB", ["Resume", "Cancel"], "check-sign some", "paused"]);
+    assert.strictEqual(await page.run(`[...document.querySelectorAll(".panel-facts dt")].find(t => t.textContent === "To download").nextSibling.textContent`), "37 GB"); // less the part that came
     await page.run(`${field("cancel-Qwen4-35B-A3B-UD-Q5_K_M")}.click()`);
     await page.until(`${field("download-Qwen4-35B-A3B-UD-Q5_K_M")}`, "the download cancelled");
     assert.strictEqual(fs.existsSync(part), false);
@@ -823,6 +896,22 @@ try {
     await shown(XL);
     await page.until(`document.querySelector(".file-panel .file-state")?.textContent.startsWith("an earlier release")`, "the earlier release said");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".file-panel .file-state .btn")].map(b => b.textContent), document.querySelector("[data-file='${XL}'] .file-do").textContent]`), [["Update"], "an earlier release"]);
+    await page.run(`${field("check-" + XL)}.click()`);
+    await page.until(`/^checking: \\d+%/.test(document.querySelector(".file-panel .file-state").textContent)`, "its check");
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".file-panel .file-state .btn")].map(b => b.textContent)`), ["Stop"]); // no download to pause or to cancel
+    await page.run(`${field("stop-" + XL)}.click()`);
+    await page.until(`document.querySelector(".file-panel .file-state").textContent.startsWith("an earlier release")`, "the check stopped");
+    // A file whose check found other bytes, and extras whose download failed or stopped: the row and the extras' buttons say it, as the panel does.
+    assert.deepStrictEqual(await page.run(`import("/ui/page.js").then(({ page, redraw }) => {
+        const was = page.state.app, app = page.state.app = structuredClone(was), item = id => app.models.find(i => i.id === id), says = s => document.querySelector(s).textContent;
+        item("Qwen4-35B-A3B-UD-IQ4_XS").job = { state: "error", bad: ["a part"], error: "a part differs" };
+        Object.assign(item("mtp-Qwen4-35B-A3B-Q8_0"), { here: true, older: true, got: 9, part: 9 });
+        item("mmproj-F16").job = { state: "error", error: "no answer" };
+        redraw.screens();
+        const all = ["[data-file='Qwen4-35B-A3B-UD-IQ4_XS'] .file-do", "[data-name='part-mtp-Qwen4-35B-A3B-Q8_0'] > :last-child", "[data-name='part-mmproj-F16'] > :last-child"].map(says);
+        page.state.app = was;
+        redraw.screens();
+        return all; })`), ["damaged", "paused", "failed"]);
     for (const [name] of releasedBefore) fs.rmSync(path.join(ud, name));
     await lookAgain();
     // Every part of the screen drawn, a file that reads the drive in the panel: each text against its ground, in both looks.
@@ -862,8 +951,16 @@ try {
     // 5. The engine ends by itself: the top bar says so with the stop's lamp, and the Start page in the log's words. (A
     // start made from the Engine screen shows the chat once the engine answers; this one ends 0.3 s after it answers, so
     // the window may or may not have gone to the chat by then.)
+    // First a start that cannot begin, for another program has its port: no engine ran, so the reason is the app's, and no log is offered.
+    const taken = net.createServer(s => s.on("error", () => {}).end("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}", () => s.destroy()));
+    await new Promise(resolve => taken.listen(box.port, "127.0.0.1", resolve));
+    await page.run(`${field("start")}.click()`);
+    await page.until(`document.querySelector(".notice.bad")`, "the start refused");
+    assert.strictEqual(await page.run(`document.querySelector(".notice.bad").textContent`), `The engine was not started: port ${box.port} already answers: another server runs there (this engine in another window, or another program). Close it and start again.`);
+    taken.close();
     process.env.FAKE_END_MS = "300";
     await page.run(`${field("start")}.click()`);
+    await page.until(`document.querySelector(".top-state .state").textContent !== "Stopped by itself"`, "the next start");
     await page.until(`document.querySelector(".top-state .state").textContent === "Stopped by itself"`, "the engine's own end");
     delete process.env.FAKE_END_MS;
     if (await page.run(`document.querySelector(".screen").hidden`)) await page.run(clickText(".place", "Engine"));
@@ -956,6 +1053,49 @@ try {
     await page.key(" ", " ");
     assert.deepStrictEqual(await page.run(`[${REST}, ${MORE}.textContent]`), ["none", "more"]);
     await page.run(`${MORE}.blur()`);
+    // The app's state moves while the person uses the screen: an engine gets ready, a chat is kept, a file is looked at; here another setting changes. Scrolled meanwhile, the screen is drawn
+    // after it, whole, and what the filter found stays found.
+    const WHOLE = `[document.querySelector(".screen > *").classList.contains("settings-screen"), document.querySelector(".settings-count").textContent, [...document.querySelectorAll(".setting:not([hidden])")].map(r => r.dataset.key).join()]`;
+    const moves = async pickSkills => { await page.run(`window.old = document.querySelector(".screen > *")`); assert.strictEqual(await asHost("/api/app/settings", { set: { pickSkills } }), 200); };
+    await find("the");
+    const whole = await page.run(WHOLE);
+    await page.run(`document.querySelector(".screen").scrollTop += 60`);
+    await sleep(50);
+    await moves(true);
+    await page.until(`!window.old.isConnected`, "the screen drawn again");
+    assert.deepStrictEqual(await page.run(WHOLE), whole);
+    await find("");
+    // A number half typed stays as it is, and is given whole at Enter: the first figure alone would be refused, and the second then go behind the old number.
+    await page.run(`(() => { const f = ${field("ramGb")}; f.focus(); f.select(); })()`);
+    await page.key("1", "1");
+    await moves(false);
+    await sleep(500);
+    await page.key("9", "9");
+    assert.strictEqual(await page.run(`${field("ramGb")}.value`), "19");
+    await page.key("Enter", "\r");
+    await page.until(`!window.old.isConnected && !${field("reset-pickSkills")} && ${field("ramGb")}.value === "19"`, "the number given, and what waited for it drawn");
+    assert.strictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).ramGb, 19);
+    await page.run(`document.activeElement.blur()`);
+    // A further switch keeps its name and its value while it is being added, and after a refusal.
+    const SWITCH = `[${field("switch-name")}.value, ${field("switch-value")}.value]`;
+    await page.run(`(() => { const n = ${field("switch-name")}, v = ${field("switch-value")}; n.value = "KEYHOLE_PARK"; n.dispatchEvent(new Event("change")); v.value = "3 4"; v.dispatchEvent(new Event("input")); })()`);
+    await moves(true);
+    await page.until(`!window.old.isConnected`, "the screen drawn again around the switch");
+    assert.deepStrictEqual(await page.run(SWITCH), ["KEYHOLE_PARK", "3 4"]);
+    await page.run(`${field("switch-add")}.click()`);
+    await page.until(`document.querySelector("[data-key=switches] .setting-wrong") && ${SWITCH}.join("=") === "KEYHOLE_PARK=3 4"`, "the value refused, and kept to be mended");
+    await page.run(`(() => { const v = ${field("switch-value")}; v.value = "3"; v.dispatchEvent(new Event("input")); ${field("switch-add")}.click(); })()`);
+    await page.until(`document.querySelector(".switch-line code")?.textContent === "KEYHOLE_PARK=3" && ${SWITCH}.join("=") === "KEYHOLE_KV16="`, "the switch added");
+    await page.run(`document.querySelector(".switch-line .link").click()`);
+    await page.until(`!document.querySelector(".switch-line code")`, "the switch removed");
+    // Another screen opens at once and at its top, though this one is scrolled and has words selected.
+    for (const [place, title] of [["Models", "Models"], ["Settings", "Settings"], ["Benchmark", "Benchmark"], ["Settings", "Settings"]]) {
+        await page.run(`(() => { const r = document.createRange(), s = document.querySelector(".screen"); s.scrollTop = 200; r.selectNodeContents(s.querySelector("h2")); getSelection().removeAllRanges(); getSelection().addRange(r); })()`);
+        await sleep(400);
+        await page.run(clickText(".place", place));
+        await page.until(`document.querySelector(".screen h1").textContent === ${JSON.stringify(title)}`, `the ${title} screen over a selection`, 40);
+        assert.strictEqual(await page.run(`document.querySelector(".screen").scrollTop`), 0, title);
+    }
     assert.deepStrictEqual(await page.run(`[...document.querySelector(".switch-line select").options].map(o => o.value)`), ["KEYHOLE_KV16", "KEYHOLE_KVRAM", "KEYHOLE_HEAD_ROOM", "KEYHOLE_HEAD_SEEN", "KEYHOLE_KQ_SHAPE", "KEYHOLE_MMA_FLOATS", "KEYHOLE_TURN", "KEYHOLE_SHARED", "KEYHOLE_ATTEND16", "KEYHOLE_RAW_RUNS", "KEYHOLE_WRITTEN", "KEYHOLE_SHED_PIN", "KEYHOLE_PARK", "KEYHOLE_SAMPLING", "KEYHOLE_SSD_LOG"]);
     await page.run(`${field("reset-all")}.click()`);
     await page.until(`/^all \\d+ to their defaults\\?$/.test(${field("reset-all")}.textContent)`, "the second click's question");
@@ -1021,11 +1161,19 @@ try {
     await look("dark");
     await page.run(`${field("mcp-on-fake")}.click()`);
     await page.until(`document.querySelector('.mcp-server[data-server="fake"]')?.classList.contains("off")`, "the server switched off");
+    // A name that is switched on and whose entry is gone does not count as a server that is on, and can be switched off.
+    assert.strictEqual(await asHost("/api/app/settings", { set: { mcp: ["gone"] } }), 200);
+    await page.until(`${field("mcp-off-gone")}`, "the server whose entry is gone");
+    assert.strictEqual(await page.run(`document.querySelector(".mcp-card .card-note").textContent`), "0 of 4 on");
+    await page.run(`${field("mcp-off-gone")}.click()`);
+    await page.until(`!${field("mcp-off-gone")}`, "it switched off");
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).mcp, []);
+    await page.run(`${field("mcp-edit-mine2")}.click()`); // removed while its form is open: the form goes too, and another server can be added
     for (const name of ["mine2", "fetch"]) {
         await page.run(`${field("mcp-remove-" + name)}.click()`);
         await page.until(`${field("mcp-remove-" + name)}.textContent === "Remove?"`, "the second click's question");
         await page.run(`${field("mcp-remove-" + name)}.click()`);
-        await page.until(`!document.querySelector('.mcp-server[data-server="${name}"]')`, "the server removed");
+        await page.until(`!document.querySelector('.mcp-server[data-server="${name}"]') && !!${field("mcp-add")}`, "the server removed");
     }
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(ownFile, "utf8")).mcpServers, {});
     await page.run(clickText(".place", "Engine"));

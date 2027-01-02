@@ -68,8 +68,11 @@ export function stdio(server, { cwd, take, ended }) {
     // `cmd` with `/c` first (the app's own list does that by itself, config.mjs).
     const script = path.basename(server.command), cmd = WINDOWS && /^(npx|npm|pnpm|yarn|bunx|uvx|[^\\/]*\.(cmd|bat))$/i.test(script)
         ? `; on Windows such a command is started as "command": "cmd", "args": ["/c", "${script}", ...]` : "";
+    // cmd takes the first and the last quote off a line that begins with one and has more than two: of a script in a folder
+    // with a space, given an argument with a space, it looked for "C:\Program". With `call` before it the line begins with none.
+    const args = WINDOWS && /^cmd(\.exe)?$/i.test(script) && /^\/c$/i.test(server.args[0] ?? "") && /\s/.test(server.args[1] ?? "") ? ["/c", "call", ...server.args.slice(1)] : server.args;
     try {
-        child = spawn(server.command, server.args, { cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+        child = spawn(server.command, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, detached: !WINDOWS }); // on Linux in a group of its own, by which `kill` ends it with what it started
     } catch (e) { // Windows refuses a .cmd without a shell at once (EINVAL)
         queueMicrotask(() => end(`it could not be started (${e.code ?? e.message})${cmd}`));
         return { kind: "stdio", pid: undefined, send: async () => {}, close: async () => end("it was ended") };
@@ -78,7 +81,7 @@ export function stdio(server, { cwd, take, ended }) {
     const kill = () => {
         if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
         if (WINDOWS) spawn("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true }).on("error", () => {});
-        else child.kill("SIGKILL");
+        else try { process.kill(-child.pid, "SIGKILL"); } catch {}
     };
     child.on("error", e => end(e.code === "ENOENT" ? `its command was not found (${server.command})${cmd}` : `it could not be started (${e.code ?? e.message})${cmd}`));
     child.on("exit", code => setTimeout(() => end(`it ended (exit status ${code ?? "none"})`), 200)); // what it wrote last is read first
@@ -96,12 +99,12 @@ export function stdio(server, { cwd, take, ended }) {
         kind: "stdio", pid: child.pid,
         send: async message => { if (!gone) child.stdin.write(JSON.stringify(message) + "\n"); },
         /** The protocol's way to end a server on stdio is the end of its input; one still there 2 s later is killed with
-         *  all it started. */
+         *  all it started, and after 5 s in all it is not waited for. */
         close() {
             end("it was ended");
             child.stdin.end();
             const timer = setTimeout(kill, 2000);
-            return exited.then(() => clearTimeout(timer));
+            return Promise.race([exited, new Promise(resolve => setTimeout(resolve, 5000).unref())]).then(() => clearTimeout(timer));
         },
     };
 }
@@ -116,11 +119,20 @@ export function refused(status, text = "") {
 /** A failure to reach a server at all, in words: what Node's fetch says beneath "fetch failed". */
 export const unreached = e => Object.assign(new Error(`it could not be reached (${e?.cause?.code ?? e?.cause?.message ?? e?.message ?? "no answer"})`), { unreached: true });
 
+/** Node's fetch gives an answer up that sends no byte for 300 s: a tool still at work at its fifth minute failed with "it could
+ *  not be reached". How long a call may take is its caller's to say (client.mjs), so the requests here go through a
+ *  dispatcher without that limit, of the class that fetch's own is of; where Node keeps none under these names, as before. */
+let agent;
+function patient() {
+    const Agent = agent ? null : ["undici.globalDispatcher.2", "undici.globalDispatcher.1"].map(name => globalThis[Symbol.for(name)]?.constructor).find(c => c?.name === "Agent");
+    if (Agent) agent = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+    return agent && { dispatcher: agent };
+}
 /** A request that follows a redirect only to the same origin: a server's key goes to its own address and to no other. */
 async function fetchHere(url, init, hops = 3) {
     for (let at = new URL(url), i = 0; ; i++) {
         let res;
-        try { res = await fetch(at, { ...init, redirect: "manual" }); } catch (e) { if (e.name === "AbortError" || init.signal?.aborted) throw e; throw unreached(e); }
+        try { res = await fetch(at, { ...init, ...patient(), redirect: "manual" }); } catch (e) { if (e.name === "AbortError" || init.signal?.aborted) throw e; throw unreached(e); }
         if (res.status < 300 || res.status >= 400 || res.status === 304) return { res, at };
         res.body?.cancel().catch(() => {});
         const to = res.headers.get("location"), next = to ? new URL(to, at) : null;

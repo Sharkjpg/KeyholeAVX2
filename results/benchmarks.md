@@ -159,6 +159,10 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, UD-IQ4_XS, the card's own tune | **85.6** | 4.38 | – | **335** | **380** | – | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
 | Radeon 740M, integrated in a Ryzen 5 220, 31 GB of RAM (the GPU up to 10 GB of it; driver 32.0.21032.4002) | 0.1.26, UD-Q2_K_XL, the card's own tune | **18.5** | 8.72 | **78.3** | **45.3** | **65.1** | 4,939 | [issue #37](https://github.com/iTroy0/Keyhole/issues/37) |
 | RX 7900 GRE 16 GB (driver 32.0.32029.2010), Ryzen 7 5700X3D, 32 GB of RAM, Windows 10 | 0.1.35, UD-IQ4_XS, the family's built-in shapes, read with Faster reading | **282.9** | 4.38 | **1,803.0** | **1,326.6** | **2,646.7** | 6,513 | [issue #124](https://github.com/iTroy0/Keyhole/issues/124) |
+| Radeon AI PRO R9700 32 GB at a power limit of 210 W for its 300 (driver 32.0.32031.5009), Ryzen 7 9700X, 62 GB of RAM | 0.1.36, UD-IQ4_XS, the defaults, which the card's own tune found best, read with Faster reading; the first of two runs | **375.3** | 4.21 | **3,606.9** | **1,539.9** | **3,504.2** | 10,240 | [issue #134](https://github.com/iTroy0/Keyhole/issues/134) |
+| The same PC | 0.1.36, UD-IQ4_XS, the same, in exact mode; the second of four runs | **376.2** | 4.21 | **2,404.6** | **1,542.1** | **2,350.8** | 10,240 | [issue #134](https://github.com/iTroy0/Keyhole/issues/134) |
+| RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 7800X3D, 31 GB of RAM | 0.1.36, UD-IQ4_XS, the defaults, which the card's own tune found best, read with Faster reading | **379.7** | 4.21 | **2,278.2** | **1,800.4** | **4,062.9** | 6,086 | [issue #136](https://github.com/iTroy0/Keyhole/issues/136) |
+| RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM, 15 GB of VRAM asked for (`--vram-gb`), its drive at 3.32 GB/s | 0.1.36, UD-Q3_K_XL (Dynamic v3.5), read with Faster reading | **393.3** | 5.89 | **1,590.9** | **1,069.4** | **3,368.9** | 6,505 | [issue #139](https://github.com/iTroy0/Keyhole/issues/139) |
 
 The long read is the first 16,384 tokens of the README's long prompt (`engine/fixtures/qwen-long-16k.bin`: `p100k.bin`'s
 first 16,384, [archive/cards-history.md](archive/cards-history.md#the-engine-on-an-nvidia-card-an-rtx-4070-with-a-ryzen-7-9800x3d) says how that is made), read in the engine's own pieces of up to
@@ -323,6 +327,22 @@ On 0.1.29 IQ3_XXS writes 153 over the same five.
 The model has 14,336 experts and the drafting head 512. VRAM and RAM hold 94 of 100 of them in IQ3_XXS, 85 in IQ3_S, all in the three files of 2 bits and 61 of 100 in UD-Q4_K_XL, whose others are read from the drive as a
 token picks them: that is what makes it slower.
 
+**The further files of the app's list**, over the same five requests at the same settings, on the engine of 2 January 2027 (0.1.36 and what follows it), in one sitting whose first and last file was IQ3_XXS of the table above, at 147.3 and 147.8 tokens a second:
+
+| File | Written, tok/s over all five | By request | Tokens a pass | The two files read, tok/s | Experts in VRAM, and room for in RAM |
+|---|---:|---:|---:|---:|---:|
+| unsloth's UD-Q3_K_XL, 49.9 GB | **77.3** | 70.0 to 85.2 | 1.79 | 1,335 | 3,173 and 6,589 |
+| unsloth's UD-IQ3_XXS, 41.4 GB | **96.9** | 88.6 to 103.8 | 1.79 | 1,384 | 3,796 and 7,979 |
+| unsloth's UD-Q2_K_XL, 38.3 GB | **112.3** | 90.7 to 129.7 | 1.89 | 1,377 | 4,221 and 8,629 |
+| unsloth's UD-IQ2_XXS, 26.8 GB | **151.1** | 124.6 to 183.3 | 1.78 | 1,498 | 6,344 and 12,404 |
+| Abiray's Uncensored GSQ-RCO-IQ3_XXS, 37.2 GB | **145.9** | 129.2 to 159.1 | 1.83 | 1,612 | 4,725 and 9,018 |
+| Abiray's Uncensored GSQ-RCO-IQ2_S, 34.3 GB | **158.4** | 140.8 to 175.9 | 1.79 | 1,602 | 5,228 and 9,823 |
+| Kujirachan's UD-IQ2_XXS, 26.8 GB | **159.3** | 143.0 to 177.6 | 1.77 | 1,496 | 6,344 and 12,404 |
+
+The first three do not fit 32 GB of RAM beside a card of 16 GB: 34, 21 and 13 of 100 experts, the drafting head's among them, lie on the drive, and a token that picks one waits for it. UD-IQ3_XXS gave 72.2 at its place in that sitting, where something else on the PC took the processor (the experts there took 6.5 to 8.9 ms a token); it was run twice more right after, at 96.9 and 94.6, and the table has the first of these.
+UD-Q2_K_XL and UD-IQ3_XXS, which have packings that no listed file had, were held against references made from the files themselves, in runs of 1, 4 and 46 tokens: all 1,288 picks and the likeliest token at 46 of 46 positions the same, a KL of 1.9e-12 and 2.5e-12 on average, and one hash each.
+Kujirachan's UD-Q4_K_XL, 53 GB in the packings of unsloth's, has not been run here.
+
 A processor without AVX-512 takes longer for the experts in RAM, with the same text: over the class, the page and the review IQ3_XXS writes 131 tokens a second for 148 where the same Ryzen 7 7800X3D is held to AVX2
 (`KEYHOLE_SIMD=avx2`).
 
@@ -408,6 +428,9 @@ Its two files in the same test on the reference PC, with the commands, are in [g
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Blocks in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | Radeon RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 5700X3D, 24 GB of RAM, Windows 11 | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **257.6** | 6.72 | **1,345.4** | **1,021.3** | **1,430.4** | 52 of 52 | [issue #129](https://github.com/iTroy0/Keyhole/issues/129) |
+| Radeon RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 7800X3D, 31 GB of RAM, Windows 11 | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **257.7** | 6.72 | **1,307.3** | **1,008.6** | **1,413.8** | 52 of 52 | [issue #135](https://github.com/iTroy0/Keyhole/issues/135) |
+| Another Radeon RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM, Windows 11 | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **254.4** | 6.72 | **1,117.7** | **811.2** | **1,187.7** | 52 of 52 | [issue #138](https://github.com/iTroy0/Keyhole/issues/138) |
+| Radeon RX 6800 XT 16 GB, held to 150 W (driver 32.0.21045.35002), Core i3-12100F, 32 GB of RAM, Windows 11 | 0.1.34, GSQ-RCO-IQ3_XXS, prompts read in 8 bits | **94.1** | 4.81 | **292.4** | **292.1** | **279.5** | 52 of 52 | [issue #137](https://github.com/iTroy0/Keyhole/issues/137) |
 | Radeon RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 32 GB of RAM, Windows 11 | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **235.3** | 6.72 | **1,091.0** | **809.2** | **1,057.7** | 52 of 52 | [issue #117](https://github.com/iTroy0/Keyhole/issues/117) |
 | Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.35, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **26.8** | 6.12 | **166.9** | **132.1** | **172.9** | 52 of 52 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.35, GSQ-RCO-IQ3_XXS, prompts read in 8 bits | **26.4** | 4.61 | **61.0** | **60.0** | **57.8** | 52 of 52 | [issue #88](https://github.com/iTroy0/Keyhole/issues/88) |

@@ -50,7 +50,7 @@ pub(super) struct Readers {
     pub(super) done: Receiver<Report>,
     pub(super) drive: Arc<Mutex<Drive>>,
     report: Sender<Report>,
-    files: Vec<PathBuf>,
+    pub(super) files: Vec<PathBuf>,
     other: Option<PathBuf>,
     format: Format,
     t0: Instant,

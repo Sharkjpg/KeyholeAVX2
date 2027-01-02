@@ -9,7 +9,7 @@ use crate::nemo::moves::Move;
 use crate::nemo::plan::Tensor;
 
 /// A small model, or with `wide` one of long rows, in a packing for each tensor, and the file of its drafting head.
-fn mixed(name: &str, wide: bool, top: usize) -> Pair {
+pub(super) fn mixed(name: &str, wide: bool, top: usize) -> Pair {
     let dir = dir(&format!("nemo-packed-{name}"));
     tiny::write_mixed(&dir.join("small.gguf"), wide, top, 5);
     let head = dir.join("head.gguf");
@@ -20,7 +20,7 @@ fn mixed(name: &str, wide: bool, top: usize) -> Pair {
 }
 
 /// `how`, with so many experts of each stage in VRAM and about so many in RAM, each at its own size; with the head's where it is loaded.
-fn how(small: &Small, head: Option<&Path>, slots: usize, places: usize) -> Opening {
+pub(super) fn how(small: &Small, head: Option<&Path>, slots: usize, places: usize) -> Opening {
     let shape = super::super::shape::Shape::of(&gguf::read(&small.path).unwrap()).unwrap();
     let shape = super::super::shape::Shape { head: head.is_some(), ..shape };
     let room = |bytes: usize| (bytes + 4095).div_ceil(4096) * 4096;

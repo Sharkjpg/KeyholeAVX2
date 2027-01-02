@@ -18,10 +18,12 @@ function clear(dir) {
 
 /** The chats kept in `folder`; `tell` is called when what they take has changed. */
 export function savedChats({ folder, tell }) {
-    let held = { chats: 0, bytes: 0 };
-    /** What the folder holds now: its chats (the start every chat has in common is none) and all their bytes. */
+    let held = { chats: 0, bytes: 0 }, looks = 0;
+    const deleted = new Set(); // the chats deleted since the engine began
+    /** What the folder holds now: its chats (the start every chat has in common is none) and all their bytes. Of two looks at once the one begun last counts: the other may have
+     *  counted what has been deleted since. */
     async function look() {
-        const now = { chats: 0, bytes: 0 };
+        const now = { chats: 0, bytes: 0 }, mine = ++looks;
         for (const chat of await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => [])) {
             if (!chat.isDirectory()) continue;
             for (const name of await fs.promises.readdir(path.join(folder, chat.name)).catch(() => [])) {
@@ -30,7 +32,7 @@ export function savedChats({ folder, tell }) {
                 if (name === "index" && chat.name !== "_start") now.chats++;
             }
         }
-        if (JSON.stringify(now) !== JSON.stringify(held)) { held = now; tell(); }
+        if (mine === looks && JSON.stringify(now) !== JSON.stringify(held)) { held = now; tell(); }
     }
     return {
         folder, look,
@@ -44,9 +46,15 @@ export function savedChats({ folder, tell }) {
         /** The chat `id` was deleted: the engine at `port` lets go of it (0: none runs), which may hold it and would write
          *  it again; then its folder goes. */
         async forget(id, port) {
+            deleted.add(id);
             if (port) await fetch(`http://127.0.0.1:${port}/keyhole/forget`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat: id }) }).catch(() => {});
             clear(path.join(folder, id));
             await look();
+        },
+        /** The engine has ended: it writes the chat that its context holds as it ends, which takes up to 20 s, and one deleted in that time goes now. */
+        ended() {
+            for (const id of deleted) clear(path.join(folder, id));
+            deleted.clear();
         },
     };
 }

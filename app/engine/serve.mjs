@@ -43,19 +43,24 @@ export const patience = env => (env.KEYHOLE_SAVED && +(env.KEYHOLE_SAVED_GB ?? 2
 
 /** Starts the watcher of the engine `child` (watch.mjs), a process apart from this one: if this process is gone while the
  *  engine runs, the watcher makes `stop` (the engine's stop file; with none it ends the engine at once), ends the engine
- *  `ms` later if it is still there, and frees `rig` ({ lock, line }) if the lock is still under that line. */
+ *  `ms` later if it is still there, and frees `rig` ({ lock, line }) if the lock is still under that line. Gives the watcher's process. */
 export function watched(child, stop = "", rig = null, ms = ENDS) {
     if (!child.pid) return;
-    spawn(process.execPath, [WATCH, String(process.pid), String(child.pid), stop, rig?.lock ?? "", rig?.line ?? "", String(ms)], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    const watcher = spawn(process.execPath, [WATCH, String(process.pid), String(child.pid), stop, rig?.lock ?? "", rig?.line ?? "", String(ms)], { detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {});
+    watcher.unref();
+    // It ends with the engine, and not at its next look, up to a second later: where many processes begin, Windows gives an id out again within a second, and the watcher
+    // would go on with a stranger's process and end that one once this process is gone.
+    child.once("exit", () => watcher.kill());
+    return watcher;
 }
 
 /** Asks the engine `child` to stop through its file `stop`, and ends it if it is still there `ms` later; resolves with
  *  `ended`, its end. */
 export async function ask(child, stop, ended, ms = ENDS) {
     if (child.exitCode !== null || child.signalCode !== null) return ended;
-    fs.writeFileSync(stop, "");
+    try { fs.writeFileSync(stop, ""); } catch {} // its folder has gone, or the drive takes no writes: the end below is all there is
     const gone = await Promise.race([ended.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), ms).unref())]); // a process with nothing else to do ends with the engine
-    if (!gone) child.kill();
+    if (!gone) child.kill("SIGKILL"); // Linux's engine takes SIGTERM as another word to stop (engine/src/gpu.rs, `signalled`); Windows ends it by either
     return ended;
 }
 
@@ -65,7 +70,7 @@ export async function ask(child, stop, ended, ms = ENDS) {
  *  go, or to `heard(text)` as they come, without the app's switches (app/cli.mjs). `ends`: how long it has once it is asked
  *  to stop, asked then, since the app may switch the chats kept on the drive while it runs. `by`: who starts it, for the
  *  record beside the lock (running.mjs). Gives the child process, `file` (its stop file), `stop()` (asks, then ends;
- *  resolves once the process is gone), `ended` (resolves to the exit code), `stopped()`, whether it was asked to end by
+ *  resolves once the process is gone), `ended` (resolves to the exit code, or to the signal that ended it), `stopped()`, whether it was asked to end by
  *  then, by whomever, and `error()`, why it could not start. */
 export function launch({ root, program, args, env, log = null, rig, first = "", ends = () => patience(env), by = "app", heard = null }) {
     const folder = log ? path.dirname(log) : path.join(root, "results", "cache");
@@ -76,20 +81,22 @@ export function launch({ root, program, args, env, log = null, rig, first = "", 
     }
     const file = stopFile(folder, "code");
     const out = log ? fs.openSync(log, "a") : heard ? "pipe" : "inherit";
-    const child = spawn(program[0], [...program.slice(1), "serve", ...args], { cwd: root, env: { ...env, KEYHOLE_STOP: file, ...(log && { KEYHOLE_TURNS: "1", KEYHOLE_TIMES: "1" }) },
-        stdio: ["ignore", out, out], windowsHide: true });
-    if (log) fs.closeSync(out);
-    else if (heard) for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", heard);
+    let child;
+    try {
+        child = spawn(program[0], [...program.slice(1), "serve", ...args], { cwd: root, env: { ...env, KEYHOLE_STOP: file, ...(log && { KEYHOLE_TURNS: "1", KEYHOLE_TIMES: "1" }) },
+            stdio: ["ignore", out, out], windowsHide: true });
+    } finally { if (log) fs.closeSync(out); } // a program that Windows refuses to run is thrown
+    if (!log && heard) for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", heard);
     note(rig, { by, pid: child.pid, stop: file, args, env });
     let error = null, stopped = false;
     const ended = new Promise(resolve => {
-        child.on("error", e => { error ??= e; resolve(-1); });
-        child.on("exit", code => {
+        child.on("error", e => { error ??= e; if (!child.pid) resolve(-1); }); // it did not start; another error, an end that failed, waits for the process's own
+        child.on("exit", (code, sign) => {
             stopped = fs.existsSync(file);
             // A log whose folder has gone takes no line: the host stays up and the end is still said to its waiters.
             if (log) try { fs.appendFileSync(log, stopped ? "the engine was stopped\n" : "error: the engine has ended\n"); } catch {}
             fs.rmSync(file, { force: true });
-            resolve(code ?? -1);
+            resolve(code ?? sign ?? -1);
         });
     });
     watched(child, file, rig, env.KEYHOLE_SAVED ? SAVES : ENDS);

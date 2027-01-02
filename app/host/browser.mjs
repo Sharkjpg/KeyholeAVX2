@@ -131,8 +131,9 @@ export function browser({ home, program = appBrowser(), idle = IDLE_MS, flags = 
             // sites the page was kept from; its requests in flight, and their answers' statuses, by request.
             const said = [], bad = new Set(), kept = new Set(), asked = new Map(), answered = new Map();
             let loaded = false, stirred = Date.now(), went = "";
+            const plain = text => { try { return decodeURI(text); } catch { return text; } }; // a % that begins no code stays: "50%off.png"
             const name = address => {
-                if (address.startsWith(within)) return decodeURI(address.slice(within.length).split(/[?#]/)[0]) || "the page";
+                if (address.startsWith(within)) return plain(address.slice(within.length).split(/[?#]/)[0]) || "the page";
                 try { const u = new URL(address); return u.host === new URL(url).host ? u.pathname : u.host + u.pathname; } catch { return address; }
             };
             const paged = address => !/^[a-z]+:\/\/[^/]+\/favicon\.ico$/i.test(address); // not the browser's own ask for the site's icon

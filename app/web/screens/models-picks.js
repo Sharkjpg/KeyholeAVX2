@@ -22,7 +22,7 @@ function thisPc(app, m = null) {
     if (!pc?.ram) return el("p", { class: "models-pc" }, el("b", {}, "This PC: "), "not read yet. The fit of each file shows once it is.");
     const ram = `${Math.round(pc.ram / GIB)} GB of RAM${f ? `, ${f.room} GB of it for experts` : ""}`;
     if (!pc.gpu) return el("p", { class: "models-pc" }, el("b", {}, "This PC: "), `its GPU not read; ${ram}. Without the GPU's memory no file is said to fit: a start shows where its experts sit.`);
-    const others = pc.gpu.others != null && !pc.gpu.integrated ? `, ${(pc.gpu.others / 1e9).toFixed(1)} GB of it held by other programs` : "";
+    const others = pc.gpu.others != null && !pc.gpu.integrated ? `, ${(pc.gpu.others / GIB).toFixed(1)} GB of it held by other programs` : "";
     // At the last start's context, or auto; a file that takes no context so long is reckoned at its longest (app/fit.mjs).
     const asked = app.settings?.context, less = !!asked && Object.values(app.fits?.byFile ?? {}).some(x => x?.full < asked);
     const at = f ? ` Fit is reckoned at a context of ${number(asked || (f.full ?? f.context))}${less ? ", or a file's longest where that is less" : ""}.` : ""; // none for a model without experts, whose files say it

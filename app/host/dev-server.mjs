@@ -49,7 +49,7 @@ export function devScript(root, rel) {
 /** The dev servers of the host's state `h` (start.mjs) that the person started: `start` for a page's package (once: a
  *  second start of the same folder gives the first), `stop` by its port, and `list` of those that run. */
 export function devServers(h) {
-    const running = new Map(); // the package's folder (whole, as Windows compares names) -> { dir, command, port, pid, child, output, ready }
+    const running = new Map(); // the package's folder (whole, as Windows compares names) -> { root, dir, command, port, pid, child, output, ready }
     const key = dir => (WINDOWS ? dir.toLowerCase() : dir);
 
     /** Starts the dev script of the page at `rel`, which the person was shown as `shown` (its `subject`): where the
@@ -69,7 +69,7 @@ export function devServers(h) {
         const { args, env } = exactly(s.command, { ...shellEnv(h.env), BROWSER: "none" }), job = WINDOWS && h.env.job;
         const child = job ? spawn(job.exe, ["job", "run", job.name, h.env.bash, ...args], { cwd: dir, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
             : spawn(h.env.bash, args, { cwd: dir, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], detached: !WINDOWS });
-        const it = { dir: s.dir, command: s.command, port: 0, pid: child.pid, child, since: Date.now(), output: "",
+        const it = { root: h.root, dir: s.dir, command: s.command, port: 0, pid: child.pid, child, since: Date.now(), output: "",
             kill: () => endTree(child, { program: h.env.bash, env, shell: true, jobbed: !!job, since: it.since }) }; // with all it started (tools/run.mjs)
         running.set(key(dir), it);
         it.ready = new Promise((resolve, reject) => {
@@ -93,7 +93,7 @@ export function devServers(h) {
 
     /** Ends a server with all it started; resolves once that is done. */
     function stopIt(it) {
-        running.delete(key(path.join(h.root, it.dir)));
+        running.delete(key(path.join(it.root, it.dir)));
         if (it.child.exitCode !== null || it.child.signalCode !== null) return Promise.resolve();
         return it.kill();
     }
@@ -106,7 +106,7 @@ export function devServers(h) {
             if (!it) throw fail(404, "no dev server started here runs at that port");
             return stopIt(it);
         },
-        list: () => [...running.values()].filter(r => r.port).map(r => ({ port: r.port, pid: r.pid, dir: r.dir, command: r.command })),
+        list: () => [...running.values()].filter(r => r.port).map(r => ({ port: r.port, pid: r.pid, root: r.root, dir: r.dir, command: r.command })), // `root`: the working folder it was started in
         /** The app's quit: every server ends; resolves once they are ended. */
         end: () => Promise.all([...running.values()].map(stopIt)),
     };

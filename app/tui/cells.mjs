@@ -1,13 +1,13 @@
 // A screen as cells, so that frames, graphs and words can be laid over one another: each holds a sign, its style and its ground (theme.mjs). The screen takes it as lines (screen.mjs).
-import { cut, plain, signs, size } from "./text.mjs";
+import { bare, cut, plain, signs, size } from "./text.mjs";
 
 export class Cells {
     constructor(w, h) { Object.assign(this, { w, h, rows: Array.from({ length: h }, () => Array(w).fill(null)) }); }
-    /** Words from a place on, as far as there is room. Gives the column behind them. */
+    /** Words from a place on, as far as there is room, each control in them a dot: all that stands on the screen comes through here. Gives the column behind them. */
     put(x, y, words, style = "") {
         const row = this.rows[y];
         if (plain(words)) for (let i = 0; i < words.length; i++) this.lay(row, x++, 1, words[i], style);
-        else for (const [sign, n] of signs(words)) if (n) { this.lay(row, x, n, sign, style); x += n; }
+        else for (const [sign, n] of signs(bare(words))) if (n) { this.lay(row, x, n, sign, style); x += n; }
         return x;
     }
     lay(row, x, n, sign, style) {

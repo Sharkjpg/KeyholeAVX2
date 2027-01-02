@@ -5,8 +5,8 @@
 // there unasked (host/allow.mjs). The whole output of any other command is kept there too where it is longer than its
 // result gives (`store`), that of the last STORED such commands of a conversation. At most MOST jobs run at once; a file
 // stops growing at CAP, with a line that says so. The tool Stop ends one with all it started, as the page's Stop does; the
-// app's end ends them all, as it ends every command, and so does the first message of a new conversation (left.mjs); a turn's
-// end does not. When one ends, the model is told in a line,
+// app's end ends them all, as it ends every command, and so does the first message of a new conversation (left.mjs); a
+// conversation that is deleted takes its own with it (`deleted`), and a turn's end ends none. When one ends, the model is told in a line,
 // with the last lines of its output: with its turn's next tool result, or with the person's next message (no turn starts by
 // itself). The page shows a job in its command's row: its last lines while it runs, then how it ended (`job` on the call's
 // item).
@@ -153,6 +153,13 @@ export function jobs({ folder, update, cap = CAP }) {
             notes.set(chat, [...(said.get(chat) ?? []), ...(notes.get(chat) ?? [])].filter(note => !calls.has(note.call)));
             said.delete(chat);
             return Promise.all(this.of(chat, calls).map(j => finish(j, "dropped")));
+        },
+        /** The conversation `chat` is deleted: its jobs that still run end, since their rows, which held their Stop, are gone
+         *  with it. They ran on until the app's end or a new conversation, and each was one of the MOST that may run. */
+        deleted(chat) {
+            notes.delete(chat);
+            said.delete(chat);
+            return Promise.all(running().filter(j => j.chat === chat).map(j => finish(j, "dropped")));
         },
         /** A conversation opened again: a job its items say runs that is not this host's any more ended with the app. */
         settle(chat) {

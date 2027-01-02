@@ -55,7 +55,7 @@ export async function measuredWhole(large, small, draft, home) {
     silent(JSON.stringify(tab), "the tab");
     // Beside the reference PC's own numbers, of which there is no other card's: this PC has its parts, so once it is measured the row is its own.
     const others3 = word => { const bench = b.view(); return cards({ bench }, bench.files.find(f => f.word === word)).rows.map(r => `${r.name} ${r.writes} ${r.reads}`); };
-    assert.deepStrictEqual([others3(WORD), others3(SMALL)], [["RX 9070 157 \u2013", "This PC 125 355", "Vega Frontier Edition 26 \u2013"], [`RX 7900 GRE ${as(refs[1].writing, 0)} ${as(refs[1].long, 0)}`, "This PC \u2013 \u2013"]]);
+    assert.deepStrictEqual([others3(WORD), others3(SMALL)], [["RX 9070 157 \u2013", "This PC 125 355", "RX 6800 XT 94 \u2013", "Vega Frontier Edition 26 \u2013"], [`RX 7900 GRE ${as(refs[1].writing, 0)} ${as(refs[1].long, 0)}`, "This PC \u2013 \u2013"]]);
 
     // Blocks in RAM are the limit; the change is other programs' room where it holds them all, else the file with less there, else some of that room, else none.
     others = 5.5e9;

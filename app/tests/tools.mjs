@@ -12,8 +12,10 @@ import { WINDOWS, slash } from "../common.mjs";
 import { decide } from "../host/allow.mjs";
 import { jobs } from "../host/jobs.mjs";
 import { start } from "../host/start.mjs";
+import { locate, writable } from "../tools/files.mjs";
 import { TOOLS } from "../tools/index.mjs";
 import { toolJob } from "../tools/job.mjs";
+import { listening } from "../tools/listening.mjs";
 import { output } from "../tools/output.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { walk } from "../tools/walk.mjs";
@@ -198,6 +200,10 @@ try {
         [{ file_path: "made/kept.js", mode: "replace" }, /^wrote 0 characters: .+ now holds 0 characters in 0 lines$/],
     ]);
     assert.deepStrictEqual(["~", "$HOME"].filter(name => fs.existsSync(name)), []);
+    // A working folder that is a whole drive (D:\, or /): what is on it is inside it. Every Write and Edit there was refused, and
+    // the model told to give the very path that it had given.
+    process.chdir(path.parse(folder).root);
+    try { assert.deepStrictEqual([locate("a.txt").inside, writable("none-such/a.txt").target], [true, path.resolve("none-such", "a.txt")]); } finally { process.chdir(folder); }
     { // A Write that names no mode is its file's next part right behind the call that wrote the file, in the same reply or in
         // the next. With another call or a message in between the model is asked, and the content kept: a script written anew
         // was put under the old one.
@@ -222,6 +228,13 @@ try {
         try { for (const [name, mode] of [["made/half.txt", "create"], ["made/log.txt", "append"]]) assert.match(await told("Write", { file_path: name, mode, content: "some text\n" }), /^failed: ENOSPC/); } finally { fs.writeFileSync = write; }
         assert.ok(!fs.existsSync("made/half.txt"));
         holds("made/log.txt", "whole\n");
+    }
+    if (!WINDOWS) { // a named pipe: a write to it held the host, its page and its Stop with it, until something read it (here, `cat`, so that this check ends either way)
+        spawnSync("mkfifo", ["made/pipe"]);
+        const reader = spawn("cat", ["made/pipe"], { stdio: "ignore" });
+        await all("Write", ["create", "append", "replace"].map(mode => [{ file_path: "made/pipe", mode, content: "x\n" }, "failed: made/pipe is not a file but a pipe or a device: nothing is written to it"]));
+        reader.kill("SIGKILL");
+        fs.rmSync("made/pipe");
     }
     holds("made/data.json", '{\n  "a": 1\n}');
     if (WINDOWS) await all("Write", [ // a file named nul can be made, and neither Explorer deletes it nor git adds it
@@ -376,6 +389,15 @@ try {
     assert.strictEqual(await ran("git config user.name; git config core.quotepath"), "of the host's\noff\n");
     for (const name of ["COUNT", "KEY_0", "VALUE_0"]) delete process.env["GIT_CONFIG_" + name];
     if (WINDOWS) assert.strictEqual(await ran("cmd //c 'echo é → ✓' && powershell -NoProfile -Command \"'é → ✓'\""), "é → ✓\né → ✓\n");
+    if (WINDOWS) { // and from PowerShell, by which the watch of the ports knows whose a server is: one in a folder with such letters was not known as that folder's
+        put("Übung né/serve.cjs", 'require("http").createServer().listen(0, "127.0.0.1", () => console.log("up"));\n');
+        const watch = listening([]), before = await watch.open(), server = spawn(process.execPath, [path.resolve("Übung né/serve.cjs")]);
+        try {
+            await new Promise(resolve => server.stdout.once("data", resolve));
+            const one = (await watch.servers()).find(s => s.pid === server.pid);
+            assert.ok(one?.cmd.includes("Übung né") && !before.some(l => l.pid === server.pid), JSON.stringify(one));
+        } finally { server.kill(); }
+    }
     const python = ["python3", "python"].find(name => spawnSync(name, ["-c", "print(1)"], { encoding: "utf8" }).stdout?.trim() === "1");
     if (python) {
         assert.strictEqual(await ran(`${python} -c "print('é → ✅')"`), "é → ✅\n");
@@ -455,14 +477,15 @@ try {
     // Public addresses written as numbers lead to a server here: nothing goes out.
     {
         const pages = { "/old": ["text/html; charset=iso-8859-1", Buffer.from("<p>caf\xe9</p>", "latin1")], "/meta": ["text/html", Buffer.from('<head><meta charset="windows-1251"></head><p>\xcf\xf0\xe8</p>', "latin1")],
-            "/odd": ["text/plain; charset=none-such", Buffer.from("plain é")], "/app": ["text/html", Buffer.from('<title></title><div id="root"></div><script>draw()</script>')] };
+            "/feed": ["application/rss+xml", Buffer.from('<?xml version="1.0" encoding="windows-1251"?><title>\xcf\xf0\xe8</title>', "latin1")], "/wide": ["text/plain; charset=utf-8", Buffer.from("\ufeffnaïve", "utf16le")],
+            "/odd": ["text/plain; charset=none-such", Buffer.from("plain é")], "/app": ["text/html", Buffer.from('<title>App</title><div id="root"></div><script>draw()</script>')] };
         const site = http.createServer((q, r) => { const [type, body] = pages[q.url] ?? []; if (type) r.writeHead(200, { "Content-Type": type }).end(body); }); // no answer to any other
         await new Promise(resolve => site.listen(0, "127.0.0.1", resolve));
         const really = globalThis.fetch, timeout = AbortSignal.timeout, at = name => "http://93.184.216.34/" + name;
         globalThis.fetch = (url, options) => really(String(url).replace(/^http:\/\/93\.184\.216\.34\//, `http://127.0.0.1:${site.address().port}/`), options);
         try {
             await all("WebFetch", [
-                [{ url: at("old") }, /\]\ncafé$/], [{ url: at("meta") }, /\]\nПри$/], [{ url: at("odd") }, /\]\nplain é$/],
+                [{ url: at("old") }, /\]\ncafé$/], [{ url: at("meta") }, /\]\nПри$/], [{ url: at("odd") }, /\]\nplain é$/], [{ url: at("feed") }, /<title>При<\/title>$/], [{ url: at("wide") }, /\]\nnaïve$/],
                 [{ url: at("app") }, `failed: ${at("app")} has no text of its own: its scripts write it in a browser. Read another page`],
                 [{ url: at("odd"), start: 99 }, `failed: ${at("odd")} has 7 characters: start=99 is past its end`],
             ]);

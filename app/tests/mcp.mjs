@@ -3,6 +3,7 @@
 // (fake-mcp-http.mjs), and a scripted engine for the model (fake.mjs). Everything happens in a folder of its own under the
 // system's temporary one, which is removed at the end.
 import assert from "node:assert";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -13,7 +14,7 @@ import { decide } from "../host/allow.mjs";
 import { instructions, told as toldWith } from "../host/folder.mjs";
 import { start } from "../host/start.mjs";
 import { NEWEST, OLDER, SPOKEN, connect } from "../mcp/client.mjs";
-import { expand, fromForm, kept, pasted, servers, shown } from "../mcp/config.mjs";
+import { expand, fromForm, kept, ownList, pasted, saveOwn, servers, shown } from "../mcp/config.mjs";
 import { SAID, SMALL, failure, offer, room, said } from "../mcp/offer.mjs";
 import { pool } from "../mcp/pool.mjs";
 import { store } from "../settings.mjs";
@@ -31,7 +32,10 @@ process.chdir(folder);
 const root = fs.realpathSync(folder);
 const fakeMcp = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-mcp.mjs"), pids = path.join(home, "mcp-pids.txt"), claudeJson = path.join(home, "claude.json"), ownJson = path.join(home, "mcp-servers.json");
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } }; // a look, not a kill
-const gone = async pid => { for (let i = 0; i < 200 && alive(pid); i++) await sleep(50); return !alive(pid); };
+// Whether the program of this number is a scripted server: Windows gives a number again within seconds, and on a busy PC an
+// Edge of another suite's had that of a server long ended.
+const scripted = pid => { try { return (WINDOWS ? execFileSync("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8", windowsHide: true }) : fs.readFileSync(`/proc/${pid}/cmdline`, "utf8")).includes("fake-mcp.mjs"); } catch { return WINDOWS; } };
+const gone = async pid => { for (let i = 0; i < 200 && alive(pid); i++) await sleep(50); return !alive(pid) || !scripted(pid); };
 const body = s => s.text.split("\n").slice(1).join("\n"); // a result without the line that says whose words it holds
 const program = (...args) => ({ kind: "stdio", command: process.execPath, args: [fakeMcp, ...args], env: { FAKE_MCP_PIDS: pids } });
 const fake = await engine(), hosts = [], webs = [];
@@ -58,7 +62,7 @@ try {
     assert.deepStrictEqual(["fake", "web", "broken", "two words", "keyhole", "ws", "unset", "nowhere"].map(n => by[n].why), ["", "", "it names no command", "its name has characters other than letters, digits, _ and -, or more than 64",
         "the name keyhole is the app's own: name the server otherwise", "it is of the type ws, which this app does not take", "the variable KEYHOLE_MCP_CHECK_NOT_SET is not set", ""]);
     assert.deepStrictEqual(expand(by.web.entry).entry, { kind: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer the key" } });
-    assert.deepStrictEqual(["${A:-x}", "${A}", "a${A:-}b", "${KEYHOLE_MCP_CHECK_KEY:-no}", "$KEYHOLE_MCP_CHECK_KEY"].map(c => expand({ command: c }, { A: "" }).entry.command), ["x", "", "ab", "no", "$KEYHOLE_MCP_CHECK_KEY"]);
+    assert.deepStrictEqual(["${A:-x}", "${A}", "a${A:-}b", "${KEYHOLE_MCP_CHECK_KEY:-no}", "$KEYHOLE_MCP_CHECK_KEY", "${env:B}", "${env:-y}"].map(c => expand({ command: c }, { A: "", B: "b" }).entry.command), ["x", "", "ab", "no", "$KEYHOLE_MCP_CHECK_KEY", "b", "y"]);
     assert.deepStrictEqual(expand({ url: "file:///x" }).why, "its address is not one of http or https");
     assert.deepStrictEqual([shown(by.shared), shown(by.mine), shown(by.fake)], [
         { name: "shared", source: "app", kind: "http", why: "", hides: ["folder", "claude"], command: "", args: [], url: "http://127.0.0.1:1/mcp", env: [], headers: ["X-Key"] },
@@ -66,10 +70,24 @@ try {
         { name: "fake", source: "claude", kind: "stdio", why: "", hides: [] }]); // Claude Code's: its name and kind alone
     fs.writeFileSync(path.join(home, "bad.json"), "{ not json");
     assert.deepStrictEqual(servers({ claude: path.join(home, "bad.json"), own: path.join(home, "none.json"), folder: root }), { list: [], notes: ["Claude Code's configuration (~/.claude.json) could not be read"], claude: false });
+    // The app's own list, damaged or put in another form by hand, or held by another program just now, is not written over: the
+    // next server added took the place of all of them, with their keys. One held for a moment is read at the next look.
+    const mine = path.join(home, "mine.json"), reads = text => { fs.writeFileSync(mine, text); try { return Object.keys(ownList(mine)); } catch (e) { return [e.status, e.message.includes(mine)]; } };
+    assert.deepStrictEqual(['{"mcpServers": {"a": {"command": "x"},}}', '{"servers": {"b": {"command": "x"}}}', "{}", '{"mcpServers": {"c": {"command": "x"}}}'].map(reads), [[409, true], [409, true], [], ["c"]]);
+    saveOwn(mine, { d: { command: "x", env: { KEY: "k" } } });
+    if (!WINDOWS) assert.strictEqual(fs.statSync(mine).mode & 0o77, 0, "others of this PC may read the keys");
+    const names = () => servers({ claude: path.join(home, "none.json"), own: mine, folder: root }).list.map(s => s.name), readFile = fs.readFileSync;
+    fs.readFileSync = () => { throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" }); };
+    try { assert.throws(() => ownList(mine), /could not be read/); } finally { fs.readFileSync = readFile; }
+    assert.deepStrictEqual(names(), ["d"]);
     // A snippet as a server's README gives it: Claude Code's and Claude Desktop's form, VS Code's, a bare map, one entry
     // with its name, with comments and commas a README leaves in, a fragment that begins with a name.
     assert.deepStrictEqual(pasted('{"mcpServers": {"a": {"command": "npx", "args": ["-y", "pkg"], "env": {"K": "v"}, "autoApprove": ["x"]}}}'), [{ name: "a", entry: { command: "npx", args: ["-y", "pkg"], env: { K: "v" }, autoApprove: ["x"] } }]);
     assert.deepStrictEqual(pasted('{"servers": {"b": {"type": "http", "url": "https://x/mcp"}}}').map(s => s.name), ["b"]);
+    // Where VS Code asks its user for a value, as GitHub's own snippet for it does for its token: still to be given, and said so.
+    const [asking] = pasted('{"inputs": [{"id": "token", "type": "promptString"}], "servers": {"github": {"command": "docker", "args": ["run", "x"], "env": {"TOKEN": "${input:token}"}}}}');
+    assert.deepStrictEqual([asking.name, expand(asking.entry).why, expand({ url: "https://x/mcp", headers: { Authorization: "Bearer ${input:token}" } }).why, expand({ ...asking.entry, env: { TOKEN: "t" } }).why],
+        ["github", ...Array(2).fill("it has ${input:token} where VS Code asks for a value: put the value in its place"), ""]);
     assert.deepStrictEqual(pasted('{"mcp": {"servers": {"c": {"url": "https://x/sse", "type": "sse"}}}}').map(s => s.name), ["c"]);
     assert.deepStrictEqual(pasted('{"d": {"command": "x"}, "e": {"url": "https://e"}}').map(s => s.name), ["d", "e"]);
     assert.deepStrictEqual(pasted('{"name": "f", "command": "uvx", "args": ["f"]}'), [{ name: "f", entry: { command: "uvx", args: ["f"] } }]);
@@ -124,10 +142,29 @@ try {
     await assert.rejects(connect(expand(by.old.entry).entry), /^Error: it speaks the protocol's version 1999-01-01, and this client 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05$/);
     await assert.rejects(connect(expand(by.nowhere.entry).entry), /^Error: its command was not found \(/);
     await assert.rejects(connect(program("small", "--exit")), /^Error: it ended \(exit status 4\) before it answered: its command, run in a terminal, says why$/);
+    if (WINDOWS) { // a script of npm's in a folder with a space, given an argument with a space: cmd looked for "C:\Program"
+        const script = path.join(home, "Program Files (x86)", "server.cmd");
+        fs.mkdirSync(path.dirname(script));
+        fs.writeFileSync(script, `@"${process.execPath}" "${fakeMcp}" %*\r\n`);
+        const spaced = await connect({ ...program(), ...expand(kept({ command: script, args: ["small", "--version", "2025-06-18", "John Smith"] })).entry });
+        assert.strictEqual(spaced.version, "2025-06-18");
+        await spaced.close();
+    }
+    { // A server behind a program that starts it (npx, a shell), which goes on after its input has ended: 2 s later both are ended. On Linux the server was left.
+        const behind = await connect({ ...program(), ...(WINDOWS ? { command: "cmd", args: ["/c", process.execPath, fakeMcp, "small", "--stays"] } : { command: "sh", args: ["-c", `"${process.execPath}" "${fakeMcp}" small --stays; true`] }) });
+        const pid = +body(said("fake", "pid", await behind.call("pid", {})));
+        assert.ok(pid && pid !== behind.pid && alive(pid));
+        await behind.close();
+        assert.ok(await gone(pid), "a server that another program had started was left running");
+    }
     // One that says nothing to the discovery: the hello follows after the nudge, and is taken.
     const mute = await connect(program("small", "--mute"), { nudge: 0.3 });
     assert.deepStrictEqual([mute.version, mute.era, mute.tools.length], ["2025-11-25", "older", 10]);
     await mute.close();
+    // One that ends at the discovery, since it takes no request before the hello: started anew, it is asked the hello alone.
+    const strict = await connect(program("small", "--strict"));
+    assert.deepStrictEqual([strict.version, strict.era, strict.tools.length], ["2025-11-25", "older", 10]);
+    await strict.close();
     assert.deepStrictEqual(SPOKEN, [NEWEST, ...OLDER]);
     // A program of the newest revision (2026-07-28), and one of both: no hello, each request with the revision in its
     // _meta (the fake refuses one without), a call that asks the person a question back (not answered: it fails in
@@ -180,6 +217,13 @@ try {
         await assert.rejects(connect({ kind: era === "sse" ? "sse" : "http", url: web.url, headers: {} }), /^Error: it asks for a sign-in \(HTTP 401\), and this app does not sign in to servers \(OAuth\): give it a key in a header, where the server takes one$/);
         if (era === "sse") assert.strictEqual((await connect({ kind: "http", url: web.url, headers: { Authorization: "Bearer k-123" } }).then(l => (l.close(), l.kind))), "sse");
     }
+    { // A tool that sends no byte for longer than Node's fetch waits by itself (300 s; here 1 s): how long a call may take is the client's to say.
+        const name = ["undici.globalDispatcher.2", "undici.globalDispatcher.1"].map(n => Symbol.for(n)).find(s => globalThis[s]?.constructor?.name === "Agent"), own = globalThis[name];
+        const site = await connect({ kind: "http", url: webs[1].url, headers: { Authorization: "Bearer k-123" } });
+        globalThis[name] = new own.constructor({ headersTimeout: 1000, bodyTimeout: 1000 });
+        try { assert.strictEqual((await site.call("slow", { ms: 3500 })).content[0].text, "slept"); } finally { globalThis[name] = own; }
+        await site.close();
+    }
     const shut = await new Promise(resolve => { const t = net.createServer().listen(0, "127.0.0.1", () => { const at = t.address().port; t.close(() => resolve(at)); }); }); // a port nobody listens on
     await assert.rejects(connect({ kind: "http", url: `http://127.0.0.1:${shut}/mcp`, headers: {} }), /^Error: it could not be reached \(ECONNREFUSED\)$/);
 
@@ -206,6 +250,10 @@ try {
     assert.match(many.local("mcp__keyhole__find_tools", { query: "the strings of a binary" }), /^2 of the 312 tools of many, best first \(.*\):\nmcp__many__list_strings: List the strings of a binary, with their addresses\.\nmcp__many__decompile_function: /);
     assert.strictEqual(many.local("mcp__keyhole__find_tools", { query: "zebra" }), "No tool of many has those words in its name or description. Try others: what the tool does, or what it works on.");
     assert.throws(() => many.local("mcp__keyhole__find_tools", { query: "  of the " }), /^Error: query names nothing to look for/);
+    { // A name written as many servers write theirs, by its parts; words of another script; and a word with a capital in it, whole: of the first two the model was told that no tool has them.
+        const spelt = offer([{ name: "x", tools: [{ name: "createPullRequest", inputSchema: {} }, { name: "strings", description: "Список строк файла.", inputSchema: {} }, { name: "repo", description: "A GitHub repository.", inputSchema: {} }], instructions: "" }], { chars: 1 });
+        assert.deepStrictEqual(["pull request", "список строк", "github"].map(query => spelt.local("mcp__keyhole__find_tools", { query }).split("\n").slice(1).map(l => l.split(": ")[0])), [["mcp__x__createPullRequest"], ["mcp__x__strings"], ["mcp__x__repo"]]);
+    }
     assert.strictEqual(many.local("mcp__keyhole__describe_tool", { name: "mcp__many__decompile_function" }), 'mcp__many__decompile_function: Decompile one function of a binary into pseudo code. Give its address.\n\nIts arguments, as a JSON schema (give them to mcp__keyhole__call_tool as "arguments"):\n{"type":"object","properties":{"address":{"type":"string"}},"required":["address"]}');
     assert.throws(() => many.local("mcp__keyhole__describe_tool", { name: "decompile" }), /^Error: many has no tool "decompile": mcp__keyhole__find_tools finds tools by words\. Names near it: mcp__many__decompile_function\.$/);
     assert.deepStrictEqual(["mcp__many__list_strings", "many__list_strings", "list_strings"].map(name => many.target("mcp__keyhole__call_tool", { name, arguments: { page: 2 } })), Array(3).fill({ server: "many", tool: "list_strings", args: { page: 2 } }));
@@ -264,6 +312,29 @@ try {
     assert.deepStrictEqual([probed.tools.length, probed.kind, typeof probed.took], [312, "stdio", "number"]);
     await kept1.close();
     assert.ok(states.length > 3);
+    { // One that holds something of its own while it runs, a port or a lock: a Restart, a changed entry and a switch off and on
+        // start it once the one before has ended; started beside it, it failed, and stayed failed.
+        const lock = path.join(home, "alone.lock"), alone1 = pool({}), entry = key => [{ name: "o", key, server: program("small", "--alone", lock) }], stands = async () => { await alone1.wait(["o"], 20); return alone1.view().o.state; };
+        alone1.want(entry("1"));
+        const how = [await stands()];
+        await alone1.restart("o");
+        how.push(await stands());
+        alone1.want(entry("2"));
+        how.push(await stands());
+        alone1.want([]);
+        alone1.want(entry("2"));
+        how.push(await stands());
+        assert.deepStrictEqual(how, Array(4).fill("ready"));
+        await alone1.close();
+        assert.ok(!fs.existsSync(lock));
+    }
+    { // One that is still starting ends at once too: the app's end, and the switch, waited up to 71 s for a program that never answers.
+        const mute1 = pool({}), t0 = Date.now();
+        mute1.want([{ name: "m", key: "1", server: { kind: "stdio", command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: {} } }]);
+        await sleep(500);
+        await mute1.close();
+        assert.ok(Date.now() - t0 < 8000, `a server that was starting held the end for ${Date.now() - t0} ms`);
+    }
 
     // 5. A host with several servers (host/mcp-link.mjs): those switched on start with the first message; a server that
     // cannot start and one still starting are said once each and left out, and the message goes on without them. The
@@ -276,7 +347,7 @@ try {
     let withMcp, m;
     try {
         withMcp = await begin({ mcp: ["fake", "many", "nowhere", "late", "absent"], claudeConfig: claudeJson, mcpOwn: ownJson, mcpWait: 4, quiet: false });
-        fs.writeFileSync(ownJson, JSON.stringify({ mcpServers: { late: { command: process.execPath, args: [fakeMcp, "small", "--slow", "2500"], env: { FAKE_MCP_PIDS: pids } } } }));
+        fs.writeFileSync(ownJson, JSON.stringify({ mcpServers: { late: { command: process.execPath, args: [fakeMcp, "small", "--slow", "2500", "--stays"], env: { FAKE_MCP_PIDS: pids } } } }));
         m = await page(withMcp);
         const from = fake.seen.length;
         fake.script.push({ blocks: [{ text: "hello" }] });
@@ -389,6 +460,7 @@ try {
     assert.deepStrictEqual([hello.id, hello.result.protocolVersion, hello.result.capabilities, hello.result.serverInfo.name], [1, "2025-06-18", { tools: { listChanged: true } }, "keyhole-mcp"]);
     const exited = new Promise(resolve => raw.on("exit", resolve));
     raw.stdin.end();
+    if (!WINDOWS) raw.kill("SIGINT"); // as Claude Code does, which left a server that goes on without its input running
     await exited; // and its server with it
     assert.ok((await Promise.all(fs.readFileSync(pids, "utf8").trim().split("\n").map(Number).map(gone))).every(Boolean), "every scripted server has ended");
     console.log("ok");

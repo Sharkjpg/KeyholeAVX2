@@ -21,8 +21,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CTX as BENCH_CTX, bencher, othersNow } from "./bench.mjs";
+import { history } from "./bench/history.mjs";
 import { engineExe, fold } from "./common.mjs";
-import { checks, fileLine } from "./checks.mjs";
+import { checks, engineHeld, engineLack, fileLine, popplerOnPath } from "./checks.mjs";
 import { dense, earlierFigures, fitHere, fits, fitsAt, heldAt, ramVars, sparing } from "./fit.mjs";
 import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { advice } from "./engine/advice.mjs";
@@ -147,7 +148,7 @@ function terminalOf({ starter, script, effort, folder, env }) {
  *  code.sh by their whole paths, and the effort's word, as separate arguments: no shell reads them. */
 export function linuxTerminal({ starter, script, effort, folder, env }) {
     const command = [starter, script, "--effort", effort], title = "Keyhole - Claude Code";
-    const found = name => (env.PATH ?? process.env.PATH ?? "").split(path.delimiter).some(dir => dir && fs.existsSync(path.join(dir, name)));
+    const found = name => (path.isAbsolute(name) ? fs.existsSync(name) : (env.PATH ?? process.env.PATH ?? "").split(path.delimiter).some(dir => dir && fs.existsSync(path.join(dir, name))));
     const terminals = [
         ["konsole", ["--nofork", "-p", `tabtitle=${title}`, "-e", ...command]],
         ["gnome-terminal", ["--wait", `--title=${title}`, "--", ...command]],
@@ -158,7 +159,8 @@ export function linuxTerminal({ starter, script, effort, folder, env }) {
         ["xfce4-terminal", ["--disable-server", `--title=${title}`, "-x", ...command]],
         ["xterm", ["-T", title, "-e", ...command]],
     ];
-    const own = (env.TERMINAL ?? process.env.TERMINAL ?? "").trim(), chosen = own && found(own) ? [own, ["-e", ...command]] : terminals.find(([name]) => found(name));
+    const own = (env.TERMINAL ?? process.env.TERMINAL ?? "").trim(), its = terminals.find(([name]) => name === path.basename(own))?.[1]; // one of these as it wants it: gnome-terminal and xfce4-terminal take no command behind -e
+    const chosen = own && found(own) ? [own, its ?? ["-e", ...command]] : terminals.find(([name]) => found(name));
     if (!chosen) throw refuse(409, "no terminal was found to open Claude Code in (konsole, gnome-terminal, kitty, alacritty, foot, wezterm, xfce4-terminal or xterm; or set TERMINAL): start it from a terminal with code.sh (docs/setup.md)");
     return spawn(chosen[0], chosen[1], { cwd: folder, env, stdio: "ignore" });
 }
@@ -178,6 +180,10 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     let phase = "idle"; // idle, waiting (for the rig), starting, loading, ready, stopping, ended
     let child = null, winpid = 0, holder = "", why = "", since = 0, ran = null, said = [], next = null, attempt = null;
     let advised = null; // what to do after a start that ended or could not begin, by its words (engine/advice.mjs), or null
+    let locks = null; // the GB of RAM that the start asked for its experts; null where its model has none
+    let leaving = false; // the engine has ended, and its process still lets go of its memory (`vanished`)
+    /** Whether an engine is there, from a start's first step to the end of its process: no other begins meanwhile. */
+    const taken = () => !!child || leaving || starting() || phase === "stopping";
     const modes = WORDS; // the words a start takes, and what each is
     const contextsOf = Object.fromEntries(modes.map(m => [m.word, contexts(m.word)])); // and the contexts each takes
     // The files of one's own (models/own.mjs): what the engine said of each, and each as a file of the catalog, by its word.
@@ -251,7 +257,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // The VRAM other programs hold on the card, read once the parts are and at each look, while no engine runs (bench.mjs
     // `othersNow`, as Measure reads it): the defaults are reckoned with it (fit.mjs, `gpu.others`).
     let others = null;
-    const readOthers = () => (child || winpid ? Promise.resolve() : othersHold().then(bytes => { if (bytes != null && !child && !winpid) { others = bytes; tell(); } }, () => {}));
+    const readOthers = () => (child || winpid || leaving ? Promise.resolve() : othersHold().then(bytes => { if (bytes != null && !child && !winpid) { others = bytes; tell(); } }, () => {}));
     reading.then(readOthers);
     /** This PC as its defaults are reckoned: its parts, with what its other programs held of the card when last read, and what the person has set to be left free there. */
     const pcNow = () => sparing(pc?.gpu && others != null && !pc.gpu.integrated ? { ...pc, gpu: { ...pc.gpu, others } } : pc, spareSet(settings.get()));
@@ -362,7 +368,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             const given = JSON.parse(used), now = settings.get(), key = now.lan && now.lanKey ? now.lanKey : "", has = given.env.KEYHOLE_LAN_KEY ?? "";
             const found = key ? addresses(nics()) : null, at = found?.open.map(a => a.address) ?? [];
             if (moved ? !key || has !== key || JSON.stringify(at) === lanTold : has === key) return;
-            const port = +(given.env.KEYHOLE_PORT ?? 8080);
+            const port = portNow();
             try {
                 const r = await fetch(`http://127.0.0.1:${port}/keyhole/lan`, { method: "POST", headers: { "content-type": "application/json" },
                     body: JSON.stringify({ key, at }), signal: AbortSignal.timeout(5000) });
@@ -379,6 +385,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             tell();
         }).catch(() => {}));
     }
+    /** Where the engine that runs answers: at the port that it was started with, whatever the setting says since. */
+    const portNow = () => +(JSON.parse(used || "{}").env?.KEYHOLE_PORT ?? 8080);
     /** The engine that runs has taken a variable's new value ("": the variable is gone): its start counts as made with it. */
     const took = (name, value) => {
         const given = JSON.parse(used);
@@ -397,7 +405,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             if (hooks.busy() || phase !== "ready") { await new Promise(resolve => setTimeout(resolve, 500).unref()); continue; }
             const gb = wanted();
             try {
-                const r = await fetch(`http://127.0.0.1:${JSON.parse(used).env.KEYHOLE_PORT ?? 8080}/keyhole/saved`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ gb: +gb }) });
+                const r = await fetch(`http://127.0.0.1:${portNow()}/keyhole/saved`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ gb: +gb }) });
                 const answer = await r.json().catch(() => ({}));
                 if (!r.ok) { hooks.say(`app: the running engine keeps no chats on the drive: ${answer?.error?.message ?? `it answered ${r.status}`}`); break; }
                 if (child !== mine) break;
@@ -432,23 +440,23 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // The models' files: downloads (app/models/download.mjs) into the models' folder of the settings. A finished
     // download looks at this PC again. A file updated to a newer release has the files made here from it made again:
     // they were made from the earlier one. The SHA-256 the app reads of files whose release it must know are kept
-    // beside the settings (sums.json). A file that another program has downloaded (`programs`, app/models/elsewhere.mjs) is
+    // beside the settings (sums.json). None is deleted, updated or read so while an engine may read it, the app's own, a measurement's or a tune's. A file that another program has downloaded (`programs`, app/models/elsewhere.mjs) is
     // linked to in place of a download.
     const modelsFolder = () => { const named = settings.get().models; return named ? (path.isAbsolute(named) ? named : path.join(repo, named)) : path.join(repo, "models"); };
     const programs = elsewhere({ folder: modelsFolder });
     const fetched = downloads({ folder: modelsFolder, others: programs, tell: () => tell(), done: (id, how) => { if (how?.updated) remake(id); look(); tunes.look(); added.look(true); }, say: line => hooks.say(line), get,
-        running: () => !!child || starting() || phase === "stopping", sums: path.join(path.dirname(settings.file), "sums.json") });
+        running: () => taken() || bench.busy() || tunes.busy(), sums: path.join(path.dirname(settings.file), "sums.json") });
     const remake = id => {
         for (const m of ITEMS.filter(i => i.from === id && i.shards.every(s => present(modelsFolder(), i, s)))) {
             try { makes.start(m.id, { again: true }); } catch (e) { hooks.say(`models: ${m.id} was not made again from ${id}'s newer release: ${e.message}`); }
         }
     };
-    const makes = maker({ folder: modelsFolder, root: repo, engine, tell: () => tell(), running: () => !!child || starting() || phase === "stopping" || tunes.busy(), done: () => { look(); tunes.look(); }, say: line => hooks.say(line), kept: (file, sha) => fetched.keep(file, sha), older: id => fetched.older(id) });
+    const makes = maker({ folder: modelsFolder, root: repo, engine, tell: () => tell(), running: () => taken() || tunes.busy(), done: () => { look(); tunes.look(); }, say: line => hooks.say(line), kept: (file, sha) => fetched.keep(file, sha), older: id => fetched.older(id) });
     /** Each start's word with what a start of it would lack now (app/engine/modes.mjs): why it cannot start, the extras
      *  it would go without, and the ones made on this PC that would make it faster. */
-    const startsNow = () => Object.fromEntries([...STARTS.map(s => {
+    const startsNow = (away = settings.absent?.()) => Object.fromEntries([...STARTS.map(s => {
         const p = plan(s.word, setFor(s.word).env, repo);
-        return [s.word, { error: absentFor(s.word) || p.error || "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [], drafts: drafting(p.used) }];
+        return [s.word, { error: absentFor(s.word, away) || p.error || "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [], drafts: drafting(p.used) }];
     }), ...settings.get().own.map(p => {
         // Of a file of one's own by the engine's own word of it: what stops its load, and the draft model that it found.
         const word = ownWord(p), said = added.said(p), set = setFor(word).env, made = plan({ own: p }, set, repo, [], added.exists), off = { head: set.KEYHOLE_HEAD === "0", vision: set.KEYHOLE_VISION === "0" };
@@ -457,8 +465,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     })]);
     /** The settings a start of `word` reads that name a folder or a file which is not there now (settings.mjs, `absent`):
      *  why it cannot start, or "". A file of one's own names its own files, not the models' folder. */
-    function absentFor(word) {
-        const gone = (settings.absent?.() ?? []).filter(a => a.key !== "folder" && takes(ADVANCED[a.key]?.only, like(word)) && !(isOwn(word) && ["models", "lora", "lora35"].includes(a.key)));
+    function absentFor(word, away = settings.absent?.()) {
+        const gone = (away ?? []).filter(a => a.key !== "folder" && takes(ADVANCED[a.key]?.only, like(word)) && !(isOwn(word) && ["models", "lora", "lora35"].includes(a.key)));
         return gone.length ? `${gone.map(a => a.path).join(" and ")} ${gone.length === 1 ? "is not there: plug in its drive" : "are not there: plug in their drives"}, or choose another in the settings` : "";
     }
     /** Refuses what would write into the models' folder while the folder the settings name is not there: a drive not
@@ -479,15 +487,16 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads, own ? ramAsked(own.family) : null) }, flags: given.flags, extra,
             ramDefault: auto.ram, ramSet: given.env.KEYHOLE_RAM_GB != null };
     };
-    const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: ownThere, env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
-        running: () => !!child || starting() || phase === "stopping" || makes.busy() || tunes.busy(), vars: measured });
+    const measurements = path.join(path.dirname(settings.file), "benchmarks.json");
+    const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: ownThere, env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: measurements,
+        running: () => taken() || makes.busy() || tunes.busy(), vars: measured });
     // "Tune for this card" (tune.mjs): the engine's tune of a start's file with its files, flags and switches as "Measure
     // this PC" runs it (a context of 32,768, no LoRA adapter), with the engine stopped; and each file's tune as a load
     // would take it, from `engine inspect`, for the Start page and the Benchmark tab. Its shapes are of exact mode's kernels:
     // it runs without Faster reading, whose kernels are others.
     const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
     const tunes = tuner({ root: repo, engine, folder: modelsFolder, owns: ownThere, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
-        running: () => !!child || starting() || phase === "stopping" || makes.busy() || bench.busy() });
+        running: () => taken() || makes.busy() || bench.busy() });
     let closing = false; // the host's end: a tune stopped then does not start the engine again
     // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and
     // when the person asks. One look at a time.
@@ -503,6 +512,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const searched = programs.look().then(() => tell(), e => hooks.say(`models: other programs' folders were not looked through: ${e.message}`));
         await Promise.race([reading, new Promise(resolve => setTimeout(resolve, 3000).unref())]); // this PC's parts, for the RAM's figure
         readOthers();
+        popplerOnPath(repo); // unpacked since
         const s = settings.get(), given = launch(s), file = fileOf(startWord(s));
         // What the next start of the settings' mode locks for experts: the setting, else this PC's own figure for its file.
         // A model without experts lies in VRAM: a start of it locks none, and takes RAM for what of the model and its context the card has no room for.
@@ -517,6 +527,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         tell();
     }
     setTimeout(() => added.look(), 0); // files of one's own that have changed, or that this release has not looked at
+    popplerOnPath(repo);
     setTimeout(look, 0); // at every opening (about 2 s), once the host holds this owner: the start screen sums it up in one line
 
     // Claude Code on this engine: its command, if this PC has one, and the terminal it runs in while it is open.
@@ -530,19 +541,21 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
      *  rest are variables of its environment: KEYHOLE_MCP, the MCP servers the setting "MCP servers" switches on (their
      *  names, with commas between them), gives Claude Code those servers, and KEYHOLE_MCP_OWN is where the app keeps its
      *  own list of them. */
-    function claudeCode() {
+    async function claudeCode() {
         if (!claudeAt) throw refuse(409, "Claude Code's command was not found on this PC");
         if (terminal) throw refuse(409, "Claude Code is open already");
         if (phase !== "ready") throw refuse(409, "the engine is not ready");
         if (hooks.busy()) throw refuse(409, "a reply is being written: stop it first");
         const starter = WINDOWS ? path.resolve(bash, "..", "..", "..", "bin", "bash.exe") : bash || "/bin/bash", script = path.join(repo, "code.sh"), folder = process.cwd();
         if ([starter, script].some(p => /["%^&|<>!\r\n]/.test(p))) throw refuse(409, "Keyhole's folder or Git's has a character in its path that a terminal's command line would read: start Claude Code from a terminal with code.sh (docs/setup.md)");
-        const { effort: chosen, mcp } = settings.get(), effort = dense(fileOf(ran?.mode)) ? ran.thinks : chosen, port = launch(settings.get()).env.KEYHOLE_PORT ?? "8080";
+        const { effort: chosen, mcp } = settings.get(), effort = dense(fileOf(ran?.mode)) ? ran.thinks : chosen;
         const servers = mcp.length ? { KEYHOLE_MCP: mcp.join(","), KEYHOLE_MCP_OWN: path.join(path.dirname(settings.file), "mcp-servers.json") } : {};
-        const child = (opens ?? terminalOf)({ starter, script, effort, folder, env: env({ KEYHOLE_SERVED: "1", KEYHOLE_PORT: port, KEYHOLE_CLAUDE_IN: folder, KEYHOLE_NODE: process.execPath, ...servers }) });
-        terminal = { child, folder, since: Date.now() };
-        child.on("error", () => {});
-        child.on("exit", () => { hooks.say(`app: Claude Code's terminal was closed after ${((Date.now() - terminal.since) / 1000).toFixed(0)} s`); terminal = null; for (const resolve of closed.splice(0)) resolve(); tell(); });
+        const child = (opens ?? terminalOf)({ starter, script, effort, folder, env: env({ KEYHOLE_SERVED: "1", KEYHOLE_PORT: String(portNow()), KEYHOLE_CLAUDE_IN: folder, KEYHOLE_NODE: process.execPath, ...servers }) });
+        const mine = (terminal = { child, folder, since: Date.now() });
+        const over = words => { if (terminal !== mine) return; terminal = null; hooks.say(`app: Claude Code's terminal ${words}`); for (const resolve of closed.splice(0)) resolve(); tell(); };
+        child.on("exit", () => over(`was closed after ${((Date.now() - mine.since) / 1000).toFixed(0)} s`));
+        // One that cannot be started has no end that is told: it was never open.
+        await new Promise((opened, failed) => child.on("spawn", opened).on("error", e => { if (!child.pid) over(`did not start (${e.code ?? e.message})`); failed(refuse(409, `its terminal did not start (${e.code ?? e.message})`)); }));
         hooks.say("app: Claude Code's terminal was opened");
         tell();
     }
@@ -592,15 +605,17 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             hooks.say(`app: a start failed inside the app (${e.code ?? e.name ?? "error"})`);
             if (held.run) return; // the engine runs, and its end is watched: what failed after it began is the log's line alone
             held.rig?.release();
-            failed(mine, `the app could not start the engine: ${e.message}`);
+            failed(mine, /^spawn\b/.test(e.syscall ?? "") ? notRun(e) : `the app could not start the engine: ${e.message}`);
         }
     }
+    /** Why the engine's program did not start, in words: the system's error `e`. */
+    const notRun = e => `the engine's program does not start (${e?.code ?? e?.message}). ${engineHeld(repo).replace(/\.$/, "")}`;
     async function beginning(choice, mine, held) {
         const wished = choice; // as it was asked for, its context perhaps "auto"
         settings.set({ mode: choice.own ? OWN : choice.mode, effort: choice.effort, effortFor: choice.effortFor, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
         hooks.move(choice.folder);
         hooks.effort(choice.thinks);
-        [phase, ran, why, holder, said, winpid, since, load, tail, size, fed, usage, advised] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, false, null, null];
+        [phase, ran, why, holder, said, winpid, since, load, tail, size, fed, usage, advised, locks] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, false, null, null, null];
         const gone = () => mine !== attempt || mine.abort.signal.aborted;
         tell(); // the page hears of the start before its answer comes back
         // This PC's defaults for the file (fit.mjs): the context where the choice is "auto", the RAM to lock where no setting
@@ -622,6 +637,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(file, pcNow(), choice.context, given.env, loads, choice.own ? ramAsked(profileOf(choice.mode)?.family) : null) };
         hooks.say(`app: a start for a context of ${choice.context}`);
         tell();
+        const lack = path.isAbsolute(engine[0]) && engineLack(engine[0], repo);
+        if (lack) return failed(mine, `the engine's program is not there (${lack.says}). ${lack.todo.replace(/\.$/, "")}`);
         // A model of one's own is checked again first (its files may have changed since it was saved): a start that would
         // stop at its load is said here, in the engine's own words, and the family found gives the flags.
         let own = null;
@@ -637,6 +654,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         let made = planned();
         const away = absentFor(choice.mode);
         if (away || made.error) return failed(mine, away || made.error);
+        locks = made.args.includes("--ram-gb") ? +made.args[made.args.indexOf("--ram-gb") + 1] : null;
         const rig = (held.rig = await take(repo, { signal: mine.abort.signal, told: who => { if (!gone()) { [phase, holder] = who ? ["waiting", who] : ["starting", ""]; tell(); } } }));
         if (!rig) return ended(mine);
         if (gone()) { rig.release(); return ended(mine); }
@@ -655,7 +673,9 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 hooks.say(`app: beside what other programs hold of the GPU now, a context of ${context}`);
             }
         }
-        const found = [...pending.splice(0), ...(await gpu.look())]; // Windows' resets of the GPU since the last look: the log's first lines
+        // Windows' resets of the GPU since the last look: the log's first lines. What the look after the last engine's end (`lookAfter`), still under way as this start began,
+        // finds is pending once this one's own look is done: one look at a time.
+        const seen = await gpu.look(), found = [...pending.splice(0), ...seen];
         reset = { when: "start", since: found[0]?.since ?? null, list: found };
         if (found.length) hooks.say(`app: Windows logged ${found.length} reset${found.length === 1 ? "" : "s"} of the GPU since the app's last look`);
         if (gone()) { pending.unshift(...found); rig.release(); return ended(mine); }
@@ -665,19 +685,23 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         run.ended.then(async code => {
             rig.release();
             if (mine !== attempt) return;
-            const asked = phase === "stopping", pid = winpid;
+            const by = phase === "stopping" ? ", as asked" : ", by itself", pid = winpid;
             hooks.gone();
             const end = endOf(log), words = cause(end); // why it ended, in the log's words; "" where it gave no cause
             [child, winpid, holder, usage, hw] = [null, 0, "", null, null];
             unwatch();
             // The engine's process may still be letting go of its memory once it has ended: on the real engine it was still
-            // listed half a second later. Nothing is said to have stopped, and no next start begins, before it is gone.
-            const after = pid ? await vanished(pid) : 0;
+            // listed half a second later. Nothing is said to have stopped, and no next start begins, before it is gone: a restart
+            // asked for meanwhile begins then, and a stop has that end for its own.
+            leaving = true;
+            const after = pid ? await vanished(pid) : 0, asked = phase === "stopping";
+            leaving = false;
             teardown = after;
-            hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${asked ? ", as asked" : ", by itself"}; its process was gone ${(after / 1000).toFixed(1)} s later`);
+            hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${by}; its process was gone ${(after / 1000).toFixed(1)} s later`);
+            saved.ended();
             tidySaved().catch(() => {}); // the chat it wrote as it ended, or the last of them where the setting is off
-            const last = whyEnded(end, code);
-            if (!asked && !closing && leftOut({ env: given.env, words, worked: works(choice.mode) })) return slower(wished, last);
+            const last = pid ? whyEnded(end, code) : notRun(run.error());
+            if (!asked && !closing && pid && leftOut({ env: given.env, words, worked: works(choice.mode) }) && slower({ ...wished, effort: ran.effort, effortFor: ran.effortFor, thinks: ran.thinks }, last)) return; // the effort as it was chosen last (`thinkNow`)
             if (slowed && !slowed.ready) restored(); // the start without it came no further: it was something else
             if (asked) phase = "idle";
             else [phase, why, advised] = ["ended", last, advice(words, adviceAt())];
@@ -689,17 +713,19 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         tell();
     }
     // An engine that ended with Faster reading on, `why` in its log's words, before that had worked on this card (engine/faster.mjs): the same start again without it, the setting
-    // off from then on, which the page says once that engine is `ready`. Where it does not get so far the setting is put back. Null where there was none.
+    // off from then on, which the page says once that engine is `ready`. Where it does not get so far the setting is put back. Null where there was none. Whether it was started
+    // again: not where the settings cannot be written, since each such start would have it on again.
     let slowed = null;
     function slower(choice, words) {
+        try { settings.set({ faster: false }); } catch { return false; }
         slowed = { why: words, ready: false };
-        settings.set({ faster: false });
         hooks.say("app: the engine ended with Faster reading on, which has not worked on this card yet: it is started again without it");
         begin(choice);
+        return true;
     }
     function restored() {
         slowed = null;
-        settings.set({ faster: true });
+        try { settings.set({ faster: true }); } catch (e) { hooks.say(`app: Faster reading could not be switched on again (${e.code ?? e.name})`); }
     }
     /** A start that could not begin: why, in the page's words. */
     function failed(mine, words) {
@@ -726,13 +752,13 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     }
     const starting = () => ["starting", "waiting"].includes(phase);
     /** What the advice after a start is reckoned from: the settings, this PC, the start's file and its load. */
-    const adviceAt = () => ({ settings: settings.get(), pc, file: STARTS.find(s => s.word === ran?.mode)?.file, context: ran?.context, load });
+    const adviceAt = () => ({ settings: settings.get(), pc, file: fileOf(ran?.mode), context: ran?.context, ram: locks ?? undefined, load });
 
     // Stop: a start that waits for the rig stops waiting; an engine that runs is asked to stop, and ended if it does not
     // in time (app/engine/serve.mjs); the rig is freed once it is gone.
     const stopped = [];
     function stop() {
-        if (!child && !starting() && phase !== "stopping") return Promise.resolve();
+        if (!taken()) return Promise.resolve();
         const done = new Promise(resolve => stopped.push(resolve));
         if (phase === "stopping") return done;
         phase = "stopping";
@@ -742,10 +768,21 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         return done;
     }
 
+    /** A stop that somebody asks for: a restart that waits for the same end goes no further, the last click being the one that counts. */
+    const halt = () => { next = null; return stop(); };
+
     return {
         view, word,
         /** The engine answers: it is ready. */
-        answered() { if (phase === "loading") { phase = "ready"; if (slowed) slowed.ready = true; tell(); } },
+        answered() {
+            if (phase !== "loading") return;
+            phase = "ready";
+            if (slowed) slowed.ready = true;
+            tell();
+            // What a running engine takes at once was perhaps changed before this one was there to take it, while its start waited for the rig.
+            switchLan();
+            switchSaved();
+        },
         /** For a request whose connection broke before a word of its reply had come: whether its engine has ended and is started again by itself (`slower`), so that the request can go
          *  to that one. Resolves once it answers, or false: at once where the engine runs on or has ended for good, 3 s later where its end is not seen by then. */
         async comesBack(signal) {
@@ -758,14 +795,14 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         looking: () => phase === "loading" || phase === "ready",
         /** Where the network's other devices reach the engine, and their key; null where the start let none in. */
         lan: () => lan,
-        stop,
+        stop: halt,
         /** The chat `id` was deleted: what the drive keeps of it goes too. */
-        forget: id => saved.forget(id, phase === "ready" ? launch(settings.get()).env.KEYHOLE_PORT ?? 8080 : 0),
+        forget: id => saved.forget(id, phase === "ready" ? portNow() : 0),
         /** Whether Claude Code holds the engine now: then the chat sends nothing. */
         claudeOpen: () => !!terminal,
         /** The host's end: a Claude Code that is open keeps the engine until its terminal is closed; then it stops. */
         async end() {
-            closing = true; // first: a tune that ends meanwhile does not start the engine again
+            [closing, next] = [true, null]; // first: neither a tune that ends meanwhile nor a restart that waits for its engine's end starts another
             await makes.stop(); // a file being made is not left half written, nor the engine making it running
             await bench.stop(); // nor a measurement's engine left running, or the rig held
             await tunes.stop(); // nor a tune's
@@ -774,7 +811,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         },
         onLog,
         routes: {
-            "POST /api/app/check": () => { look(); tunes.look(); return {}; }, // this PC looked at again, each file's tune with it
+            "POST /api/app/check": () => { settings.absent?.(true); look(); tunes.look(); return {}; }, // this PC looked at again, each file's tune with it
             // The logs, opened on this PC: the engine's (results/cache/code.log), the last run's that did not close, or the
             // folder of the logs with the engine's selected. Only these: no path comes from the page.
             "POST /api/app/open-log": b => {
@@ -792,7 +829,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             "POST /api/app/crash-seen": () => { crashed = null; tell(); return {}; },
             // The notice of the GPU's resets before this start, put away: each is told once, so it does not come back.
             "POST /api/app/reset-seen": () => { if (reset?.when === "start") reset = { ...reset, list: [] }; tell(); return {}; },
-            "POST /api/app/claude": () => { claudeCode(); return {}; },
+            "POST /api/app/claude": async () => { await claudeCode(); return {}; },
             "POST /api/app/download": b => { modelsThere(); fetched.start(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/verify": b => { fetched.check(String(b.file ?? "")); return {}; },
             "POST /api/app/delete": b => {
@@ -808,17 +845,17 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 if (makes.busy()) throw refuse(409, "a model file is being made: wait for it, or stop it");
                 if (bench.busy()) throw refuse(409, "this PC is being measured: wait for it, or stop it");
                 if (tunes.busy()) throw refuse(409, "this card is being tuned: wait for it, or stop it");
-                if (child || starting() || phase === "stopping") throw refuse(409, "the engine runs: stop it first, or restart it");
+                if (taken()) throw refuse(409, "the engine runs: stop it first, or restart it");
                 if (hooks.busy()) throw refuse(409, "a reply is being written: stop it first");
                 begin(choose(b));
                 return {};
             },
-            "POST /api/app/stop": () => { stop(); return {}; },
+            "POST /api/app/stop": () => { halt(); return {}; },
             // Measure this PC (bench.mjs); with `stop`, the engine that serves is stopped first, the person's click asking for it.
             "POST /api/app/bench": async b => {
                 if (makes.busy()) throw refuse(409, "a model file is being made: wait for it, or stop it");
                 if (tunes.busy()) throw refuse(409, "this card is being tuned: wait for it, or stop it");
-                if (b.stop === true) await stop();
+                if (b.stop === true) await halt();
                 bench.start(String(b.word ?? ""));
                 return {};
             },
@@ -831,13 +868,13 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             "POST /api/app/tune": async b => {
                 if (makes.busy()) throw refuse(409, "a model file is being made: wait for it, or stop it");
                 if (bench.busy()) throw refuse(409, "this PC is being measured: wait for it, or stop it");
-                const was = !!child || starting();
+                const was = !!child || leaving || starting();
                 if (was && b.stop !== true) throw refuse(409, "the engine is running: stop it first");
                 if (was && hooks.busy() && b.reply !== true) throw refuse(409, "a reply is being written: stop it first");
                 const s = settings.get(), again = ran && { mode: ran.mode, effort: s.effort, effortFor: s.effortFor, context: s.context, folder: ran.folder, ...(ran.own && { own: ran.own.id }) };
                 await tunes.start(String(b.word ?? ""), { check: b.check === true,
-                    before: was ? () => stop() : null,
-                    after: was && again ? () => { if (!closing && !child && !starting() && phase !== "stopping") begin(choose(again)); } : null });
+                    before: was ? halt : null,
+                    after: was && again ? () => { if (!closing && !taken()) begin(choose(again)); } : null });
                 return {};
             },
             "POST /api/app/tune-stop": async () => { await tunes.stop(); return {}; },
@@ -847,7 +884,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 if (bench.busy()) throw refuse(409, "this PC is being measured: wait for it, or stop it");
                 if (tunes.busy()) throw refuse(409, "this card is being tuned: wait for it, or stop it");
                 const choice = choose(b);
-                if (child || starting() || phase === "stopping") { next = choice; stop(); } else begin(choice);
+                if (taken()) { next = choice; stop(); } else begin(choice);
                 return {};
             },
             "POST /api/app/pick": async b => {
@@ -890,12 +927,15 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 if (!chosen) return { word: "" };
                 let files;
                 try { files = ownFiles({ model: chosen }); } catch (e) { throw refuse(400, e.message); }
-                const there = settings.get().own.find(p => fold(p.model) === fold(files.model));
-                if (there) return { word: ownWord(there) };
+                const there = () => settings.get().own.find(p => fold(p.model) === fold(files.model));
+                if (there()) return { word: ownWord(there()) };
                 const said = await ask(files);
+                if (there()) return { word: ownWord(there()) }; // added from another page while the engine looked
                 if (!FAMILIES[said.family]) throw refuse(409, said.errors[0] ?? "it is not a file of a model that Keyhole runs");
                 const now = settings.get().own, plain = nameOf(files.model).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 60) || "model", stem = plain.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "model";
-                const free = (first, key, join) => { for (let n = 1; ; n++) { const one = n === 1 ? first : join(n); if (!now.some(p => p[key].toLowerCase() === one.toLowerCase())) return one; } };
+                // An id by which this PC's loads or measurements are kept is an earlier file's, taken off the list since: this one would have its figures.
+                const earlier = id => Object.keys(loads).some(key => key.startsWith(`${ownWord({ id })} `)) || history(measurements).all().some(e => e.word === ownWord({ id }));
+                const free = (first, key, join) => { for (let n = 1; ; n++) { const one = n === 1 ? first : join(n); if (!now.some(p => p[key].toLowerCase() === one.toLowerCase()) && !(key === "id" && earlier(one))) return one; } };
                 const p = { id: free(stem, "id", n => `${stem}-${n}`), name: free(plain, "name", n => `${plain}-${n}`), ...files, family: said.family };
                 hooks.settings?.(settings.set({ own: [...now, p] }));
                 added.keep(p, said);
@@ -913,7 +953,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             },
             "POST /api/app/own-delete": b => {
                 const id = ownOf(String(b.id ?? "")).id, s = settings.get();
-                if (ran?.own?.id === id && (child || starting())) throw refuse(409, "it is the model that runs now: stop it first");
+                if (ran?.own?.id === id && taken()) throw refuse(409, "it is the model that runs now: stop it first");
                 const set = settings.set({ own: s.own.filter(p => p.id !== id), ...(s.ownId === id && { ownId: "", ...(s.mode === OWN && { mode: PLAIN.mode.default }) }) });
                 hooks.settings?.(set);
                 tunes.look();

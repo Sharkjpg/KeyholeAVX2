@@ -5,9 +5,10 @@ import net from "node:net";
 export const PART = 6000; // characters of a page a call, at the base: about 1,700 tokens, 20 s for an engine that reads 100 a second (sizes.mjs)
 const WAIT_S = 20; // seconds a site may take for an answer, and for all of its page
 const AGENT = "Mozilla/5.0 (compatible; web-tool/1.0)"; // a generic name: nothing of the project or of who runs it
-// Addresses of this PC and its network, which no page is fetched from: as a URL writes them (any address in
-// brackets among them), and as a name resolves (loopback, private, link-local, shared, "this network").
-const LOCAL = /^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[)/i;
+// Addresses of this PC and its network, which no page is fetched from: localhost by its name and any address in brackets, and
+// by its number, as a URL writes one or as a name resolves (loopback, private, link-local, shared, "this network"). A name
+// is known by where it leads and not by how it begins: localhost.run and 10.example.com are sites of the web.
+const LOCAL = /^(?:.+\.)?localhost\.?$|^\[/i;
 const PRIVATE = new net.BlockList();
 for (const [address, bits] of [["127.0.0.0", 8], ["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16], ["100.64.0.0", 10], ["0.0.0.0", 8]]) PRIVATE.addSubnet(address, bits, "ipv4");
 for (const [address, bits] of [["::1", 128], ["::", 128], ["fc00::", 7], ["fe80::", 10]]) PRIVATE.addSubnet(address, bits, "ipv6");
@@ -28,10 +29,11 @@ const upTo = (html, end, change) => { const at = lastEnd(html, end); return chan
 const closes = name => new RegExp(`</${name}\\s*>`, "gi");
 const strip = s => decode(upTo(s, />/g, part => part.replace(/<[^>]*>/g, ""))); // tags first: an escaped <x> in the text is text
 
-/** `html` without its scripts, styles and navigation: each from its tag to the next end of its name, in the page's order. A
- *  name that has no end any more is not looked for again. */
-function readable(html) {
-    const open = /<(script|style|noscript|svg|template|nav|footer|aside|form|head)\b[^>]*>/gi, over = new Set();
+/** `html` without its scripts, styles and navigation, its head (or its title, where it writes no head), and its forms but where
+ *  `forms` keeps them: each from its tag to the next end of its name, in the page's order. A name that has no end any more is
+ *  not looked for again. */
+function readable(html, forms) {
+    const open = /<(script|style|noscript|svg|template|nav|footer|aside|form|head|title)\b[^>]*>/gi, over = new Set(forms ? ["form"] : []);
     let out = "", at = 0;
     for (let m; (m = open.exec(html));) {
         const name = m[1].toLowerCase(), close = closes(name);
@@ -44,10 +46,15 @@ function readable(html) {
 }
 
 /** A page's HTML as text: no scripts, styles or navigation; headings, list items and table cells marked;
- *  what <pre> holds kept as it is (code keeps its lines and indentation). */
+ *  what <pre> holds kept as it is (code keeps its lines and indentation). Its forms are left out (a search, a sign-in) but
+ *  where they hold most of its text: ASP.NET puts a whole page into one, and of such a page the model got the title alone. */
 export function text(html) {
+    const plain = laid(html), whole = /<form\b/i.test(html) ? laid(html, true) : "";
+    return whole.length > 2 * plain.length ? whole : plain;
+}
+function laid(html, forms) {
     const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html.slice(0, lastEnd(html, /<\/title>/gi)))?.[1];
-    html = upTo(upTo(html, /-->/g, part => part.replace(/<!--[\s\S]*?-->/g, " ")), />/g, readable);
+    html = upTo(upTo(html, /-->/g, part => part.replace(/<!--[\s\S]*?-->/g, " ")), />/g, part => readable(part, forms));
     // The page's own part, where it says which that is: from its first <main> or <article> to the last end of one.
     const own = ["main", "article"].map(name => { const part = html.slice(0, lastEnd(html, closes(name))), at = part.search(new RegExp(`<${name}\\b[^>]*>`, "i")); return { at, part: part.slice(at, part.lastIndexOf("<")) }; }).filter(({ at }) => at >= 0);
     html = own.sort((a, b) => a.at - b.at)[0]?.part ?? html;
@@ -124,8 +131,10 @@ async function fetched(url, hop, signal) {
         chunks.push(chunk);
         if ((size += chunk.length) > 2e6) break;
     }
-    // In the encoding that its headers or its own first lines name: an old page's letters with accents came as �.
-    const bytes = Buffer.concat(chunks), named = (/charset=["']?([\w-]+)/i.exec(type) ?? /<meta\b[^>]*\bcharset=["']?([\w-]+)/i.exec(bytes.toString("latin1", 0, 2048)))?.[1];
+    // In the encoding that its mark (UTF-16's), its headers or its own first lines name, a page's or a feed's: an old page's
+    // letters with accents came as �.
+    const bytes = Buffer.concat(chunks), first = bytes.toString("latin1", 0, 2048), mark = { "\xff\xfe": "utf-16le", "\xfe\xff": "utf-16be" }[first.slice(0, 2)];
+    const named = mark ?? (/charset=["']?([\w-]+)/i.exec(type) ?? /<meta\b[^>]*\bcharset=["']?([\w-]+)/i.exec(first) ?? /^\s*<\?xml\b[^>]*\bencoding=["']([\w-]+)/i.exec(first))?.[1];
     let read = new TextDecoder();
     try { read = new TextDecoder(named ?? "utf-8"); } catch {} // a name that is none
     return { type, body: read.decode(bytes) };
@@ -141,8 +150,9 @@ export async function search(query, signal) {
  *  says what it is and how much is left. `hop` and `signal`: `get`'s. */
 export async function page(url, start, hop, times = 1, signal) {
     const { type, body } = await get(url, hop, signal);
-    const all = /html/i.test(type) || /^\s*<(!doctype|html)\b/i.test(body) ? text(body) : body;
-    if (!all.trim()) throw new Error(`${url} has no text of its own: ${body.trim() ? "its scripts write it in a browser" : "it is empty"}. Read another page`);
+    const html = /html/i.test(type) || /^\s*<(!doctype|html)\b/i.test(body), all = html ? text(body) : body;
+    const bare = !all.trim() || (html && all.endsWith("\n\n")); // also where its title is all there is: `text` ends so only then
+    if (bare) throw new Error(`${url} has no text of its own: ${body.trim() ? "its scripts write it in a browser" : "it is empty"}. Read another page`);
     if (start >= all.length) throw new Error(`${url} has ${all.length} characters: start=${start} is past its end`);
     const part = all.slice(start, start + Math.round(PART * times));
     const end = start + part.length;

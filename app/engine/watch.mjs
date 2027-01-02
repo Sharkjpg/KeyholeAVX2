@@ -21,7 +21,7 @@ if (!alive(app)) {
         try { fs.writeFileSync(stopFile, ""); } catch {} // a folder that has gone: the end below is all there is
         for (let i = 0; i < ms / 100 && alive(engine); i++) await sleep(100);
     }
-    if (alive(engine)) try { process.kill(+engine); } catch {}
+    if (alive(engine)) try { process.kill(+engine, "SIGKILL"); } catch {} // not SIGTERM, which Linux's engine takes as another word to stop
     for (let i = 0; i < 50 && alive(engine); i++) await sleep(100);
     if (lock) free(lock, line); // only while the lock is still the app's
 }

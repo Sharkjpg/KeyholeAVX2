@@ -7,16 +7,16 @@
 // Make. A download under way has a line of its own over the tabs, whatever model is shown, and a mark on its model's
 // tab. So have the files that other programs have here already (app/models/elsewhere.mjs), with Use it; a folder of
 // theirs that Keyhole does not know is named with Import from a folder, which finds the files there that are not in the list too; one such file is added with
-// Add a file. Over the table the model's extras, each a button that shows it in the panel; a model with a file here or coming
-// says which of the extras its starts use are not here, with a button that downloads them (the uncensored copy's,
-// Swift's and the GSQ-RCO builds' are the stock model's: they say so). Where the table and the panel cannot sit side by
+// Add a file. Over the table the model's extras, each a button that shows it in the panel, on the tab of every kind: the uncensored copy's, Swift's and
+// the GSQ-RCO builds' are the original's. A model with a file here or coming
+// says which of the extras its starts use are not here, with a button that downloads them. Where the table and the panel cannot sit side by
 // side, the panel is over the table, and a file shown is scrolled to. A file here that shares a part with
 // another file here (one file under two names, a hard link: two files' second parts that are one n-gram table) says
 // so in its panel, with what a delete frees, and the folder's total counts that part once. Under them, what this PC
 // has besides, as the host's look found it.
 import { el, number } from "../ui/dom.js";
 import { page, post, redraw } from "../ui/page.js";
-import { busy, coming, fileState, foundLine, gb, itemOf, jobShare, madeState, making, nameOf, toFetch } from "./files.js";
+import { busy, coming, fileState, foundLine, gb, halted, itemOf, jobShare, madeState, making, nameOf, toFetch } from "./files.js";
 import { panel } from "./models-detail.js";
 import { picks } from "./models-picks.js";
 import { familiesOf, kindName, onDrive, sharedLine, sharedOf } from "./models-shared.js";
@@ -77,33 +77,30 @@ function partsOf(app, entry, extra) {
         words: job?.state === "error" ? job.error : made?.state === "error" ? made.error : "", bad: job?.state === "error" || made?.state === "error" };
 }
 
-/** A model's extras that its starts use and that are not here, while one of its files is here or coming: a line that
- *  says what a start lacks without them, with a button that downloads those not coming already. The uncensored copy's
- *  extras are the stock model's (`uses`): its line names them as that model's, here or not. */
-function extrasLine(app, m) {
-    const owner = m.uses ? (app.catalog ?? []).find(o => o.id === m.uses) : m;
-    const wanted = (owner?.extras ?? []).filter(x => !x.made && x.lack), missing = wanted.filter(x => !itemOf(app, x.id)?.here);
-    const mine = m.files.some(f => itemOf(app, f.id)?.here || coming(itemOf(app, f.id)));
-    if (!mine && !m.uses) return null;
-    const whose = m.uses ? `${owner.name}'s ` : "", list = xs => xs.map(x => x.what.replace(/^the /, "")).join(" and ");
-    const named = x => (whose ? `${whose}${x.what.replace(/^the /, "")}` : x.what);
-    if (!missing.length) return m.uses ? el("p", { class: "model-extras small muted" }, `Its starts use ${whose}${list(wanted)}: here.`) : null;
-    if (!mine) return el("p", { class: "model-extras small muted" }, `Its starts use ${whose}${list(wanted)}, listed under ${owner.name}.`);
+/** The extras (`parts`) that the starts of a model use and that are not here, while one of its files is here or coming: a line that
+ *  says what a start lacks without them, with a button that downloads those not coming already. */
+function extrasLine(app, m, parts) {
+    const missing = parts.filter(x => !x.made && x.lack && !itemOf(app, x.id)?.here);
+    if (!missing.length || !m.files.some(f => itemOf(app, f.id)?.here || coming(itemOf(app, f.id)))) return null;
     const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + toFetch(itemOf(app, x.id)), 0);
     return el("p", { class: "model-extras small notice warm" },
-        `Without ${missing.map(x => `${named(x)}, ${x.lack}`).join("; without ")}. `,
+        `Without ${missing.map(x => `${x.what}, ${x.lack}`).join("; without ")}. `,
         fetch.length ? el("button", { type: "button", class: "btn small", "data-name": `extras-${m.id}`, onclick: () => getAll(fetch.map(x => x.id)) },
             size > 0 ? `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}` : `Use ${fetch.length === 1 ? "it" : "them"}, already on this PC`) : el("span", { class: "muted" }, "Coming."));
 }
 
-/** A model's extras over its table, each a button that shows it in the panel: whether it is here, what it is, its size
+/** A model's extras (`parts`) over its table, each a button that shows it in the panel: whether it is here, what it is, its size
  *  and its state in a word. */
-function extras(app, m, shown, show) {
-    const word = x => { const item = itemOf(app, x.id); return item?.here && !item.older ? "here" : coming(item) ? "coming" : item?.here ? "an earlier release" : item?.got > 0 ? "paused" : "not here"; };
-    return el("div", { class: "parts-strip" }, el("span", { class: "panel-kind" }, "Its extras"), m.extras.map(x => {
-        const item = itemOf(app, x.id);
+function extras(app, parts, shown, show) {
+    const word = item => { // in the order in which the table asks it of a file (models-table.js, `brief`)
+        const failed = item?.job?.state === "error";
+        if (failed && item.job.bad?.length) return "damaged";
+        return item?.here && !item.older ? "here" : failed ? "failed" : coming(item) ? "coming" : halted(item) ? "paused" : item?.here ? "an earlier release" : "not here";
+    };
+    return el("div", { class: "parts-strip" }, el("span", { class: "panel-kind" }, "Its extras"), parts.map(x => {
+        const item = itemOf(app, x.id), says = word(item);
         return el("button", { type: "button", class: "part" + (item?.here ? " here" : ""), "data-file": x.id, "data-name": `part-${x.id}`, "aria-pressed": String(shown === x.id), title: x.about || x.what, onclick: () => show(x.id) },
-            el("span", { class: "check-sign " + (item?.here ? "fine" : item?.got ? "some" : "none") }), el("b", {}, x.what), el("span", { class: "num faint" }, gb(item?.size ?? 0)), el("span", { class: item?.here && !item.older ? "fit good" : "muted" }, word(x)));
+            el("span", { class: "check-sign " + (item?.here ? "fine" : item?.got ? "some" : "none") }), el("b", {}, x.what), el("span", { class: "num faint" }, gb(item?.size ?? 0)), el("span", { class: says === "here" ? "fit good" : ["damaged", "failed"].includes(says) ? "bad-words" : "muted" }, says));
     }));
 }
 
@@ -146,8 +143,9 @@ export function drawModels(root) {
     // The model shown: the one chosen, else the first with a file here, else the catalog's first. The file or extra shown:
     // the one chosen where it is this model's, else its first file here, else the fastest for this PC, else its first.
     const m = catalog.find(x => x.id === ui.fam) ?? catalog.find(x => x.files.some(isHere)) ?? catalog[0], families = familiesOf(catalog), family = families.find(f => f.kinds.includes(m)), own = m?.id === "own";
-    const entry = m && ([...m.files, ...m.extras].find(e => e.id === ui.sel) ?? m.files.find(isHere) ?? m.files.find(f => f.id === app.fits?.fastest || f.id === (app.fits?.picks?.[m.id]?.begin ?? app.fits?.picks?.[m.id]?.auto)) ?? m.files[0]);
-    const extra = !!entry && m.extras.includes(entry);
+    const owner = family?.kinds[0], parts = owner?.extras ?? []; // the extras are the original's, and every kind of it uses them
+    const entry = m && ([...m.files, ...parts].find(e => e.id === ui.sel) ?? m.files.find(isHere) ?? m.files.find(f => f.id === app.fits?.fastest || f.id === (app.fits?.picks?.[m.id]?.begin ?? app.fits?.picks?.[m.id]?.auto)) ?? m.files[0]);
+    const extra = !!entry && parts.includes(entry);
     /** A tab: its name, how many files it has and whether one is here, and how far a download of one is. `models`: those it stands for; `to`: the one it shows. */
     const tab = (cls, name, words, models, on, to, title) => {
         const files = models.flatMap(x => x.files), mine = files.filter(isHere).length, going = models.flatMap(x => [...x.files, ...x.extras]).map(e => itemOf(app, e.id)).find(busy);
@@ -157,7 +155,7 @@ export function drawModels(root) {
             going && el("span", { class: "family-job", title: `${nameOf(app, going.id)}: ${going.job.state === "checking" ? "being checked" : "downloading"}` }, `${going.job.state === "checking" ? "" : "↓ "}${Math.floor(100 * jobShare(going))}%`));
     };
     const show = id => {
-        const of = catalog.find(x => [...x.files, ...x.extras].some(e => e.id === id));
+        const of = parts.some(e => e.id === id) ? m : catalog.find(x => [...x.files, ...x.extras].some(e => e.id === id)); // an extra in the tab that is open: every kind has them
         if (!of) return;
         const file = of.files.find(e => e.id === id);
         if (file && ((ui.only === "fits" && !by[id]?.fits && !by[id]?.nearly) || (ui.only === "here" && !isHere(file)))) ui.only = "all"; // a file the table had left out
@@ -195,12 +193,12 @@ export function drawModels(root) {
         family?.kinds.length > 1 && el("div", { class: "kinds", role: "group", "aria-label": `${family.name}, its kinds` }, family.kinds.map(x => tab("kind", `kind-${x.id}`, kindName(family, x), [x], x === m, x, x.name))),
         m && el("section", { class: "model", "aria-label": m.name },
             el("p", { class: "model-about" }, m.about),
-            m.extras.length > 0 && extras(app, m, entry.id, show),
-            extrasLine(app, m),
+            parts.length > 0 && extras(app, parts, entry.id, show),
+            extrasLine(app, m, parts),
             el("div", { class: "files-bar" }, ONLY.map(([name, words]) => el("button", { type: "button", class: "only", "data-name": `only-${name}`, "aria-pressed": String(ui.only === name), onclick: () => { ui.only = name; again(said); } }, words)),
                 el("button", { type: "button", class: "btn small quiet files-import", "data-name": "own-add", disabled: adding(), title: "A GGUF file of one of these models that is not in the list: another maker's, a fine-tune, an uncensored copy. It stays where it is", onclick: () => add() }, "Add a file…"),
                 el("button", { type: "button", class: "btn small quiet", "data-name": "import-models", title: "Look through a folder where another program keeps its models: the files Keyhole runs are used from there, without a download. The Hugging Face cache, Lemonade's folder and LM Studio's are looked through without asking", onclick: importFrom }, "Import from a folder…"),
                 el("span", { class: "files-count" }, left === m.files.length ? `${left} ${left === 1 ? "file" : "files"}` : `${left} of ${m.files.length} files`)),
-            el("div", { class: "files-split" }, table(app, m, { ...ui, sel: entry.id }, on), own ? ownPanel(app, entry, () => redraw.start(entry.id), () => { ui.sel = ""; again(""); }) : panel(app, m, entry, extra, partsOf(app, entry, extra)))),
+            el("div", { class: "files-split" }, table(app, m, { ...ui, sel: entry.id }, on), own ? ownPanel(app, entry, () => redraw.start(entry.id), off => { if (off) ui.sel = ""; again(""); }) : panel(app, extra ? owner : m, entry, extra, partsOf(app, entry, extra)))),
         card("This PC", null, checkSummary(app), rest.length > 0 && checkRows(rest)));
 }

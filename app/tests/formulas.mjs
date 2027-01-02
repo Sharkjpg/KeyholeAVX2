@@ -69,6 +69,7 @@ assert.deepStrictEqual([formula("x", true).a, formula(" x ").a], [{ display: "bl
 // has, what does not close or stands where it cannot, what is too long or too deep.
 for (const tex of [T`\ce{H2O}`, T`\constructor`, T`\begin{toString}x\end{toString}`, T`\frac{1}{2`, T`\frac{1}`, "x^2^3", "x^", "}", "{x", T`\left(x`, T`\left x\right)`, T`\begin{cases}x\end{matrix}`, T`\begin{cases}x`, T`\end{cases}`, "a # b", "\\", "", "  ", T`{a & b}`, T`\def\x{1}`,
     T`\href{javascript:alert(1)}{x}`, "x".repeat(6001), "{".repeat(60) + "x" + "}".repeat(60), T`\sqrt`.repeat(900) + "x"]) assert.strictEqual(formula(tex), null, tex.slice(0, 60));
+assert.strictEqual(read(T`\not\operatorname{constructor}`), "ath(i(constructor\u0338))"); // no sign of the table's by such a name either: it gave the page a function to draw
 // Whatever the text, the elements and their attributes are the file's own.
 const seen = new Set(), walk = n => { if (typeof n === "string") return; seen.add(n.m); Object.keys(n.a ?? {}).forEach(a => seen.add("@" + a)); n.k.forEach(walk); };
 for (const tex of [T`<img src=x onerror=alert(1)>`, T`\text{<script>alert(1)</script>}`, T`\textcolor{red" onclick="x}{y}`, T`\hspace{1em}\color{x}y`, T`\begin{array}{l" onclick=} x \end{array}`]) walk(formula(tex) ?? "");

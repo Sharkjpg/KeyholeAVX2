@@ -106,6 +106,10 @@ try {
     // A folder is its index.html; an SVG is looked at as a page is.
     assert.match((await look({ path: "site" })).row.result, /^site\/index\.html, 1280 x 800 pixels: /);
     assert.strictEqual((await look({ path: "site/drawn.svg" })).row.result, "site/drawn.svg, 1280 x 800 pixels: the whole page");
+    // A file it could not load is named by its path, also one whose name has a % that begins no code.
+    fs.writeFileSync("site/sale.html", `<!doctype html><title>Sale</title><img src="50%off.png" alt=""><img src="caf%C3%A9.png" alt="">`);
+    const sale = await look({ path: "site/sale.html" });
+    assert.deepStrictEqual([sale.row.state, sale.row.pictures?.length, sale.row.result.split("\n").filter(l => l.startsWith("- ")).sort()], ["done", 1, ["- could not load site/50%off.png (400)", "- could not load site/caf\u00e9.png (404)"]], sale.row.result);
 
     // A picture of the folder is given as Read gives it: the model asks this tool to see one too.
     fs.writeFileSync("site/dot.png", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64"));

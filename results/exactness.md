@@ -615,4 +615,13 @@ It takes an expert that leaves twice between two prompts' ends, and a line that 
 **On the real model** (RX 7900 GRE, GSQ-RCO-IQ2_XXS at 131,072, with 6,672 experts in VRAM and room for 10,267 in RAM, `KEYHOLE_DMA=0` as under Linux): an engine made to let doubles into the line freely ended at its first prompt with those very words, in two starts of two.
 Left to itself it is rare. In 120 changes between a chat of 64,000 to 75,000 tokens and one of 3,800, behind which 125,753 experts had left VRAM to make room, none stood in the line twice, though at the end of 113 of 181 prompts some that waited there were back in VRAM.
 
+The work of a coding agent was imitated for 20 minutes as well, at the same settings: a chat that grows by what its tools give, a small one between most of its turns and a second agent's now and then, 289 requests with 1,396,137 tokens read in 16 bits and 68,903 written. No expert stood in the line twice, and nothing broke.
+
 **Not checked:** that it is what those two PCs met. It fits what their logs say, and nothing else was found in the ways an expert goes. Neither has run the mend yet.
+
+**What the engine does now where numbers break** (`nemo/mend.rs`). A score of the next token that is no number, or a run that ends with an expert that cannot be computed, no longer ends the engine. It holds every expert in VRAM and in RAM against the file, names those that differ in its log and loads them anew. The reply ends with an error, and the server forgets all that was computed since its start.
+
+Tried on the real model (GSQ-RCO-IQ3_XXS at 131,072, with its drafting head and 21 GB of RAM for experts) by an engine built to damage itself between two requests: every byte of 40 experts in VRAM in each of two stages, and one byte of one expert in RAM. The next prompt, of 8,368 tokens, ended in broken scores. Of the 13,551 experts in memory those 81 were found and no other, in 28 s, in which 37 GB are read.
+The client had status 500 and "81 experts in memory were damaged and are loaded anew: send the request again", and the same request then had its reply, by the same process. In exact mode (`KEYHOLE_READ16=0`) a prompt of 11,303 tokens had the same reply of 120 tokens before the damage and behind the repair, to the letter.
+
+**What it does not see:** numbers that are wrong and still numbers. With only the first 64 KB of those 80 experts overwritten every score stayed a number, nothing was looked for, and the reply read like any other.

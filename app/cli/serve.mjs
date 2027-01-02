@@ -18,7 +18,7 @@ import { lacking } from "../models/own.mjs";
 import { ONLY, goesBy, takes } from "../settings.mjs";
 import { SIGNS, gb, say } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
-import { asStarted } from "../web/figures.js";
+import { asStarted, drafting } from "../web/figures.js";
 import { choices, looked, noLoad, planned, startFor } from "./plan.mjs";
 import { portTaken } from "./port.mjs";
 import { inWords } from "./words.mjs";
@@ -49,7 +49,7 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
     if (dense(start.file) && given.flags?.KEYHOLE_RAM_GB != null) say(`--ram-gb is for models with experts: ${start.file.id} lies in the GPU's memory`);
     const chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = planned(start, chosen, given, engine);
     if (!name) say(`${file.id}: no name was given, so the file that the app would start`);
-    const f = dense(file) ? asStarted(fitHere(file, given.pc, +vars.KEYHOLE_CTX, given.loads), own ? !!start.said.mtp?.file : made.used.length > 0) : null, not = f ? noLoad(file, f) : "";
+    const f = dense(file) ? asStarted(fitHere(file, given.pc, +vars.KEYHOLE_CTX, given.loads), own ? vars.KEYHOLE_HEAD !== "0" && !!start.said.mtp?.file : drafting(made.used)) : null, not = f ? noLoad(file, f) : "";
     if (not) say(not); // the engine is started all the same, and ends where there is no room
     if (f?.fits && f.moved > 0) say(`${file.id}: the card has no room for ${gb(f.moved)} of the model, which lie in RAM: each GB there slows replies down`);
     if (f?.fits && f.slowsAt > 0) say(`${file.id}: the older part of this context lies in RAM, which takes ${gb(f.old)}: a chat slows down faster past ${f.slowsAt.toLocaleString("en-US")} tokens`);

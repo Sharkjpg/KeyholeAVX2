@@ -20,7 +20,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DATA, WINDOWS, fold, slash } from "../common.mjs";
+import { DATA, WINDOWS, fail, fold, slash } from "../common.mjs";
 
 export const CLAUDE = path.join(os.homedir(), ".claude.json"); // Claude Code's configuration
 export const OWN = path.join(DATA, "mcp-servers.json"); // the app's own list, where the app keeps its settings
@@ -30,15 +30,16 @@ export const MOST = 64; // servers in the app's own list, and servers switched o
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/, HEADER = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
 
 /** A JSON file, read again only when it has changed: Claude Code's is some hundred KB, and the page asks for the servers
- *  whenever it is told anything. `why`: "missing", "unreadable", or "". */
+ *  whenever it is told anything. One that another program holds just now is read again at the next look. `why`: "missing",
+ *  "unreadable", or "". */
 const held = new Map();
 function json(file) {
     const stat = fs.statSync(file, { throwIfNoEntry: false }), key = `${stat?.mtimeMs}|${stat?.size}`, was = held.get(file);
     if (was?.key === key) return was;
-    let value = null, why = "";
+    let value = null, why = "", whole = true;
     if (!stat) why = "missing";
-    else try { value = JSON.parse(fs.readFileSync(file, "utf8")); } catch { why = "unreadable"; }
-    const now = { key, value, why };
+    else try { value = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { [why, whole] = ["unreadable", e instanceof SyntaxError]; }
+    const now = { key: whole ? key : "", value, why };
     held.set(file, now);
     return now;
 }
@@ -78,24 +79,30 @@ export function problem(name, e) {
     return "";
 }
 
-const VAR = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+const VAR = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, ASKED = /\$\{input:[^}]*\}/g;
 /** The entry with ${VAR} and ${VAR:-default} in its strings (the command and its arguments, the variables' values, the
  *  address, the headers' values) taken from `vars`, as Claude Code expands them: ${VAR:-default} is the default where
  *  VAR is not set or empty; ${VAR} where VAR is not set is named in `missing`. `vars` is this process's environment,
- *  whose names Windows compares without case. Gives the entry as a start takes it: { kind, command, args, env } or
- *  { kind, url, headers }. */
+ *  whose names Windows compares without case. A README's snippet for VS Code has two forms more, whose very letters the server
+ *  got as its key: ${env:VAR}, which is ${VAR}, and ${input:ID}, where VS Code asks its user for a value; `why` says then that
+ *  it is still to be given.
+ *  Gives the entry as a start takes it: { kind, command, args, env } or { kind, url, headers }. */
 export function expand(e, vars = process.env) {
-    const missing = new Set();
-    const fill = s => s.replace(VAR, (all, name, otherwise) => {
-        const v = vars[name];
-        if (v !== undefined && !(otherwise !== undefined && v === "")) return v;
-        if (otherwise !== undefined) return otherwise;
-        missing.add(name);
-        return "";
-    });
+    const missing = new Set(), asked = new Set();
+    const fill = s => {
+        for (const one of s.match(ASKED) ?? []) asked.add(one);
+        return s.replace(VAR, (all, name, otherwise) => {
+            const v = vars[name];
+            if (v !== undefined && !(otherwise !== undefined && v === "")) return v;
+            if (otherwise !== undefined) return otherwise;
+            missing.add(name);
+            return "";
+        });
+    };
     const each = m => Object.fromEntries(Object.entries(m ?? {}).map(([k, v]) => [k, fill(v)]));
     const kind = kindOf(e);
     const entry = kind === "stdio" ? { kind, command: fill(e.command), args: (e.args ?? []).map(fill), env: each(e.env) } : { kind, url: fill(e.url), headers: each(e.headers) };
+    if (asked.size) return { entry, missing: [...missing], why: `it has ${[...asked].join(" and ")} where VS Code asks for a value: put the value in its place` };
     if (kind !== "stdio" && !missing.size) {
         let url = null;
         try { url = new URL(entry.url); } catch {}
@@ -142,12 +149,19 @@ export function shown(s) {
         env: Object.keys(map(e.env) ?? {}), headers: Object.keys(map(e.headers) ?? {}) };
 }
 
-/** The app's own list as it is kept, by name (with the values of its variables and headers), and its writing: whole,
- *  under another name first and then renamed, as the settings are. */
-export const ownList = file => ({ ...(map(map(json(file).value)?.mcpServers) ?? {}) });
+/** The app's own list as it is kept, by name (with the values of its variables and headers), to be changed and written. A file
+ *  that holds no such list (damaged, or put there by hand in another form), or that cannot be read just now, is refused:
+ *  written anew, it lost every server in it, with their keys. */
+export function ownList(file) {
+    const { value, why } = json(file), list = map(map(value)?.mcpServers);
+    if (why === "unreadable" || (value !== null && !list && !(map(value) && !Object.keys(value).length))) throw fail(409, `the app's own list of MCP servers could not be read, and a change would write over it: mend ${file}, or move it away, and try again`);
+    return { ...list };
+}
+/** Its writing: whole, under another name first and then renamed, as the settings are; its user's alone to read, since it
+ *  holds keys. */
 export function saveOwn(file, list) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file + ".part", JSON.stringify({ mcpServers: list }, null, 1));
+    fs.writeFileSync(file + ".part", JSON.stringify({ mcpServers: list }, null, 1), { mode: 0o600 });
     fs.renameSync(file + ".part", file);
     held.delete(file);
 }

@@ -334,9 +334,12 @@ const FORM = 2;
 const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 /** `text` written to `to`: flushed to the drive under another name first, then given the name, so that a power cut
  *  leaves the file as it was or as it is now, never half written or read as zeros. A rename refused for a moment (on
- *  Windows, an antivirus or a backup program that has the file open) is tried again for half a second. */
+ *  Windows, an antivirus or a backup program that has the file open) is tried again for half a second. On Linux it is its
+ *  user's alone to read: it holds the network switch's key, and what other users of the PC may read follows the system's default. */
 function written(to, text) {
-    const part = to + ".part", out = fs.openSync(part, "w");
+    const part = to + ".part";
+    fs.rmSync(part, { force: true }); // one left by a cut-off write keeps the rights that it was made with
+    const out = fs.openSync(part, "w", 0o600);
     try {
         fs.writeSync(out, text);
         fs.fsyncSync(out);
@@ -426,13 +429,23 @@ export function store(file) {
         keepAside();
         written(file, JSON.stringify({ v: FORM, ...held }, null, 1));
     };
-    /** Whether a setting's folder or file is there now. */
-    const there = key => { try { ALL[key].check(held[key]); return true; } catch { return false; } };
+    /** Whether a setting's folder or file is there now. The page is told of it with everything else, many times a minute, and a look at one on a share that does not answer holds the
+     *  whole host for 21 s: one that took long stands for a hundred times as long, or until a person asks anew (`absent`). */
+    const slow = new Map(); // by the path: what such a look found, and until when it stands
+    const there = key => {
+        const at = performance.now(), had = slow.get(held[key]);
+        if (had && at < had.until) return had.is;
+        let is = true;
+        try { ALL[key].check(held[key]); } catch { is = false; }
+        const took = performance.now() - at;
+        if (took > 200) slow.set(held[key], { is, until: at + 101 * took }); else slow.delete(held[key]);
+        return is;
+    };
     return {
         file,
         get: () => structuredClone(held),
-        /** The settings that name a folder or a file which is not there now, each by its key and its path as kept. */
-        absent: () => PATHS.filter(key => held[key] && !there(key)).map(key => ({ key, path: held[key] })),
+        /** The settings that name a folder or a file which is not there now, each by its key and its path as kept; `anew`: what an earlier look found does not stand. */
+        absent: (anew = false) => (anew && slow.clear(), PATHS).filter(key => held[key] && !there(key)).map(key => ({ key, path: held[key] })),
         /** What was wrong with the file as it was read, and where it is kept as it was; null where nothing was. */
         trouble: () => trouble && { why: trouble.why, kept: trouble.kept,
             says: `The settings file could not be taken whole: ${trouble.why}${trouble.all ? ", so Keyhole started with its default settings" : ""}. `

@@ -21,7 +21,7 @@ export function steps(a, b) {
     while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
     const out = [];
     for (let i = 0; i < head; i++) out.push(["=", i, i]);
-    out.push(...middle(a.slice(head, a.length - tail), b.slice(head, b.length - tail), head));
+    for (const step of middle(a.slice(head, a.length - tail), b.slice(head, b.length - tail), head)) out.push(step); // one at a time: a call takes some 100,000 arguments, and a file of 1 MB may have more lines
     for (let k = tail; k > 0; k--) out.push(["=", a.length - k, b.length - k]);
     return out;
 }

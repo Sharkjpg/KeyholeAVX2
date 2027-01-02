@@ -52,7 +52,7 @@ pub(super) fn le(words: &[u32]) -> Vec<u8> {
 ///
 /// An expert goes in several pieces, a task each: a matrix that stands by its columns takes a core longer than it takes RAM to give
 /// it, and all cores together do not.
-fn lay_out(experts: &[[(Part, Kq); 2]], m: &Moe, rooms: Vec<&mut [u8]>, runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> bool {
+pub(super) fn lay_out(experts: &[[(Part, Kq); 2]], m: &Moe, rooms: Vec<&mut [u8]>, runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> bool {
     assert_eq!(experts.len(), rooms.len());
     let bytes = |of: &[(Part, Kq); 2]| of.iter().map(|(_, kq)| vram_bytes(*kq, m.ff, m.latent)).sum::<usize>(); // as many blocks in either matrix
     assert!(experts.iter().zip(&rooms).all(|(of, room)| bytes(of) <= room.len()), "room for each expert");

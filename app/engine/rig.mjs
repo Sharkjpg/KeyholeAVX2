@@ -108,7 +108,7 @@ export async function take(root, { told = () => {}, signal, what = "serve", gone
         fs.rmSync(ticket, { force: true });
     }
     const at = new Date(), line = `owner, since ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}: ${what} (process ${process.pid}${start == null ? "" : `, began ${start}`})`;
-    fs.writeFileSync(path.join(lock, "who"), line + "\n");
+    try { fs.writeFileSync(path.join(lock, "who"), line + "\n"); } catch (e) { fs.rmSync(lock, { recursive: true, force: true }); throw e; } // a full drive: a lock with no name would hold everybody up for 12 minutes
     // A lock nobody touches for 12 minutes is cleared by the next waiter: kept fresh while it is this holder's.
     const fresh = setInterval(() => { if (holds(lock, line)) { const now = new Date(); try { fs.utimesSync(lock, now, now); } catch {} } }, 30000);
     fresh.unref();
@@ -132,8 +132,9 @@ export async function holder(root) {
 
 /** Whether the lock is still held under this line. */
 export const holds = (lock, line) => { try { return fs.readFileSync(path.join(lock, "who"), "utf8").trim() === line; } catch { return false; } };
-/** Frees the lock if it is still held under this line (never another holder's). */
+/** Frees the lock if it is still held under this line (never another holder's). One whose file another program has open for a moment (a backup, an antivirus) is tried again for three
+ *  quarters of a second; it never throws, since whoever frees the rig has an engine's end to follow: one that stays all the same is cleared by a later `take`, as any left behind. */
 export function free(lock, line) {
     if (!holds(lock, line)) return;
-    fs.rmSync(lock, { recursive: true, force: true });
+    try { fs.rmSync(lock, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
 }

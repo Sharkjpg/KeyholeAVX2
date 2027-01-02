@@ -32,7 +32,7 @@ const KINDS = [
     ["c", "C", "c h"], ["c", "C++", "cpp cc cxx hpp"], ["c", "Java", "java"], ["c", "C#", "cs"], ["c", "Go", "go"], ["sh", "Shell", "sh bash zsh"], ["xml", "XML", "xml"],
     ["data", "CSV", "csv tsv"], ["text", "Text", "txt log"], ["image", "Picture", "png jpg jpeg gif bmp webp ico"],
 ];
-const BY = Object.fromEntries(KINDS.flatMap(([kind, name, endings]) => endings.split(" ").map(e => [e, { kind, name }])));
+const BY = { __proto__: null, ...Object.fromEntries(KINDS.flatMap(([kind, name, endings]) => endings.split(" ").map(e => [e, { kind, name }]))) };
 /** A file's kind ("html", "css", "js", ... or "file") and its language's name ("Text" where none is known). */
 export const kindOf = rel => BY[endingOf(rel)] ?? { kind: "file", name: "Text" };
 
@@ -40,7 +40,7 @@ export const kindOf = rel => BY[endingOf(rel)] ?? { kind: "file", name: "Text" }
  *  are), "picture" (SVG and pictures, as pictures), "json" (pretty-printed), "table" (CSV and TSV), "pdf" (in the browser's
  *  own viewer), or "" (no preview: its text and its changes only). */
 const PREVIEWS = { page: "html htm xhtml", markdown: "md markdown", picture: "svg png jpg jpeg gif webp bmp ico avif", json: "json", table: "csv tsv", pdf: "pdf" };
-const PREVIEW = Object.fromEntries(Object.entries(PREVIEWS).flatMap(([how, endings]) => endings.split(" ").map(e => [e, how])));
+const PREVIEW = { __proto__: null, ...Object.fromEntries(Object.entries(PREVIEWS).flatMap(([how, endings]) => endings.split(" ").map(e => [e, how]))) };
 export const previewOf = rel => PREVIEW[endingOf(rel)] ?? "";
 
 /** A size in words: bytes, KB or MB. */

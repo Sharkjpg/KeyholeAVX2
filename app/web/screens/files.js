@@ -1,8 +1,8 @@
 // A model file's state and marks, as the Models screen lists them and the Start page shows the chosen one: its state on
 // this PC (there, in another program's folder, a download to make, a download coming or queued, paused, failed, one to
 // make here, being made, being checked) with what can be done (Use it; Download; Pause and Cancel; Resume or Retry, and
-// Cancel; Make, and Stop), whether it fits this PC, and whether it is the fastest or the nearest the 8-bit file of those
-// that fit (app/fit.mjs); and the line of the files that other programs have here.
+// Cancel; Make, and Stop), and whether it is the fastest or the nearest the 8-bit file of those
+// that fit this PC (app/fit.mjs); and the line of the files that other programs have here.
 import { ownOf } from "../figures.js";
 import { el, number } from "../ui/dom.js";
 import { post } from "../ui/page.js";
@@ -11,16 +11,18 @@ export const gb = n => (n < 1e8 ? `${Math.round(n / 1e6)} MB` : `${(n / 1e9).toF
 const act = async (route, body, again) => { const answer = await post(route, body); again(answer.status === 200 ? "" : `${answer.error}.`); };
 /** The page's view of a catalog item's file (app/models/download.mjs, `view`), by its id; a file of one's own is its own (app/app.mjs, `shownOwn`). */
 export const itemOf = (app, id) => (app.models ?? []).find(i => i.id === id) ?? ownOf(app, id) ?? undefined;
-/** Whether an item's download is under way or waits its turn. */
 export { busy, jobShare } from "../figures.js";
-export const coming = item => ["queued", "starting", "downloading"].includes(item?.job?.state) || (item?.job?.state === "checking" && !item.here);
+/** Whether a job is a check of what is here and not the end of a download: of a check the host says which parts have other bytes than they should (`bad`, null while none has). */
+const checks = job => job?.bad !== undefined;
+/** Whether an item's download is under way or waits its turn. */
+export const coming = item => ["queued", "starting", "downloading"].includes(item?.job?.state) || (item?.job?.state === "checking" && !checks(item.job));
 /** A shard by its place in its file: "first part", "second part". */
 export const partName = k => `${["first", "second", "third", "fourth"][k] ?? `${k + 1}th`} part`;
 /** The parts of a file not here whose bytes this PC has already, which a download links to instead of fetching them
  *  (app/models/download.mjs): another file's of the list (`link`), or another program's (`from`); and the bytes left to
- *  fetch. */
+ *  fetch, less those that came before a download stopped. */
 export const linkedOf = item => (item?.shards ?? []).map((s, k) => ({ ...s, k })).filter(s => s.link || s.from);
-export const toFetch = item => (item?.size ?? 0) - linkedOf(item).reduce((n, s) => n + s.size, 0);
+export const toFetch = item => (item?.shards ?? []).reduce((n, s) => n + ((s.here && !s.older) || s.link || s.from ? 0 : Math.max(0, s.size - s.part)), 0);
 /** Whether a file not here takes no download: all of it is on this PC already. */
 export const usable = item => !!item && !item.here && item.shards.length > 0 && item.shards.every(s => s.here || s.link || s.from);
 /** Those parts in words: "its second part is Qwen4-35B-A3B-UD-IQ4_XS's, already here", "it is in the Hugging Face cache,
@@ -53,7 +55,7 @@ export const halted = item => item?.got > 0 && (!item.here || item.part > 0);
 
 /** A file's state and its buttons. A download shows its progress, Pause (what came is kept) and Cancel (what came is
  *  deleted); a queued one, its place, Pause (it leaves the queue) and Cancel; a paused or failed one, how much came,
- *  Resume or Retry, and Cancel. A check of a file that is here shows its progress and Stop. A file made on this PC
+ *  Resume or Retry, and Cancel. A check of a file that is here, an earlier release too, shows its progress and Stop. A file made on this PC
  *  shows its make (`madeState`). */
 export function fileState(item, file, again) {
     const job = item?.job, whole = !!item?.here && !item.older; // an earlier release here comes again, as a file not here
@@ -67,7 +69,7 @@ export function fileState(item, file, again) {
     if (job && ["starting", "downloading", "checking"].includes(job.state)) {
         const words = job.state === "checking" ? `checking: ${Math.round((100 * job.got) / Math.max(job.of, 1))}%` : job.state === "downloading" ? `${job.copy ? "copying: " : ""}${gb(item.got - item.part + job.got)} of ${gb(item.size)}${job.rate ? `, ${number(job.rate / 1e6)} MB/s` : ""}` : "starting…";
         return el("span", { class: "file-state" }, el("span", { class: "num small" }, words),
-            whole ? button("Stop", "/api/app/pause", "Stop the check") : [button("Pause", "/api/app/pause", "Keep what came: Resume goes on from there"), cancel()]);
+            whole || checks(job) ? button("Stop", "/api/app/pause", "Stop the check") : [button("Pause", "/api/app/pause", "Keep what came: Resume goes on from there"), cancel()]);
     }
     if (whole) return el("span", { class: "file-state" }, el("i", { class: "check-sign fine", "aria-hidden": "true" }), "on this PC");
     if (job?.state === "error") return el("span", { class: "file-state" }, el("span", { class: "bad-words small", title: job.error }, "failed"),
@@ -110,15 +112,6 @@ export function madeState(app, file, again) {
     return el("span", { class: "file-state" }, el("button", { type: "button", class: "btn small", "data-name": `make-${file.id}`, disabled: running || busy,
         title: running ? "Stop the engine first: making a file keeps every CPU thread busy" : busy ? "Another file is being made: one at a time" : `Make it from ${nameOf(app, file.from)}, with the engine`,
         onclick: () => act("/api/app/make", { file: file.id }, again) }, "Make"));
-}
-
-/** Whether the file fits this PC at its full speed, by app/fit.mjs's reckoning. */
-export function fitMark(f) {
-    if (!f || f.fits == null) return null;
-    if (f.fits) return el("span", { class: "fit good" }, "fits this PC");
-    if (f.more > 0) return el("span", { class: "fit warm", title: "This PC leaves the engine less RAM than the 8 GB it locks at least: it cannot load." }, `needs ${f.more} GB more RAM`);
-    if (f.drive > 0) return el("span", { class: "fit", title: `Not every expert fits VRAM and RAM here (RAM would need ${f.need} GB; this PC leaves the engine ${f.room}): those held nowhere are read from the drive when a token picks them. Exact mode waits for them; never waiting stands in for them.` }, `reads ${f.drive} GB from the drive`);
-    return null;
 }
 
 /** The records' tags of a file among those that fit this PC: the fastest, and the nearest the 8-bit file's output; and of the models with picks

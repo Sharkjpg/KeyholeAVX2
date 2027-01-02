@@ -166,7 +166,7 @@ try {
     await page.until(`${field("benchmark-doing")}.textContent === "done"`, "the measurement's end", 1200);
     assert.deepStrictEqual(await page.run(`[${tab}, [...document.querySelectorAll(".benchmark-shares")].map(b => b.textContent), [...document.querySelectorAll(".benchmark-figure b")].map(b => b.textContent), ${field("benchmark-note")}.innerText.split("\\n").filter(Boolean),
         [...document.querySelectorAll(".benchmark-runs tbody tr")].filter(r => !r.hidden).map(r => r.textContent), [...document.querySelectorAll(".benchmark-others tbody th")].map(h => h.textContent).filter(name => name !== "RX 7900 GRE")]`), [0, "Nothing to tune for this model: its kernels are the same on every card.",
-        ["The model's blocksVRAM 52\u2003RAM 0", "Writing, ms a passmodel 29.8\u2003drafts 7.3\u2003sampling 0.0"], ["125.1", "380", "355", "4.64"], ["Limit: the GPU.", "647 passes of 37.1 ms."], ["ms a token8.02.62.8", "Load, s6.86.86.8"], ["RX 9070 XT", "RX 9070", "This PC", "Radeon 780M", "Vega Frontier Edition"]]); // beside the reference PC's card, unless this PC has its parts
+        ["The model's blocksVRAM 52\u2003RAM 0", "Writing, ms a passmodel 29.8\u2003drafts 7.3\u2003sampling 0.0"], ["125.1", "380", "355", "4.64"], ["Limit: the GPU.", "647 passes of 37.1 ms."], ["ms a token8.02.62.8", "Load, s6.86.86.8"], ["RX 9070 XT", "RX 9070", "This PC", "RX 6800 XT", "Radeon 780M", "Vega Frontier Edition"]]); // beside the reference PC's card, unless this PC has its parts
     await silent("the Benchmark tab with a measurement");
     await shot("glimmer-benchmark");
     // The Models screen: its tab, which leads a card of 16 GB to the larger file, its draft model and its vision file, its files with the VRAM they take, and the panel, with how far each is from the 8-bit file.
@@ -183,6 +183,7 @@ try {
         [...document.querySelectorAll(".panel-fit > *")].map(l => l.textContent).filter(Boolean), [...document.querySelectorAll(".panel-facts dt")].map(t => t.textContent)]`),
         ["Muse Glimmer 1.5", ["the draft model1.9 GBhere", "the vision file2.1 GBhere"], ["File", "Size", "From 8-bit", "VRAM on this PC", "State"],
             ["Fits this PC.", "A chat slows down faster past 128k tokens.", "VRAM at 262,144 tokens13.9 of 16 GB", "Of it for the context1.7 GB", "RAM for the context3.3 GB", "Longest context in VRAM131,072", "Longest, partly in RAM1,048,576"], ["Size on disk", "From the 8-bit file", "Packing", "Start word", "From"]]);
+    assert.match(await page.run(`document.querySelector(".models-pc").textContent`), /, 1\.1 GB of it held by other programs;/); // as the Start page's bar has it
     await silent("its files", ".files-split");
     await shot("glimmer-models");
     // Started: the engine is given the command above and none of the settings left out.

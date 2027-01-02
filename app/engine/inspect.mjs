@@ -3,15 +3,16 @@
 import { spawn } from "node:child_process";
 
 /** Runs a short script to its end and gives its standard output and error, and its exit status; with `ms`, ends it
- *  if it is still there after that many milliseconds (its status is then -2). */
+ *  if it is still there after that many milliseconds (its status is then -2). One that could not be started has the status
+ *  -1, and the system's word for why as `why` ("ENOENT": it is not there). */
 export function brief(program, args, options, ms = 0) {
     return new Promise(resolve => {
-        const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...options });
-        let out = "", err = "", late = false;
+        let out = "", err = "", late = false, child;
+        try { child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...options }); } catch (e) { return resolve({ out, err, code: -1, why: e.code }); } // one that Windows refuses to run
         const timer = ms ? setTimeout(() => { late = true; child.kill(); }, ms) : null;
         child.stdout.setEncoding("utf8").on("data", chunk => (out += chunk));
         child.stderr.setEncoding("utf8").on("data", chunk => (err += chunk));
-        child.on("error", () => { clearTimeout(timer); resolve({ out, err, code: -1 }); });
+        child.on("error", e => { clearTimeout(timer); resolve({ out, err, code: -1, why: e.code }); });
         child.on("close", code => { clearTimeout(timer); resolve({ out, err, code: late ? -2 : code }); });
     });
 }
@@ -30,7 +31,7 @@ export async function inspect(program, files, ms = 30000, folder = "") {
     let said = null;
     try { said = JSON.parse(done.out.trim().split(/\r?\n/).filter(line => line.startsWith("{")).at(-1)); } catch {}
     if (!said || typeof said !== "object") {
-        const why = done.code === -2 ? `the engine's check took more than ${ms / 1000} s` : done.code === -1 ? "the engine's program was not found"
+        const why = done.code === -2 ? `the engine's check took more than ${ms / 1000} s` : done.code === -1 ? (done.why === "ENOENT" ? "the engine's program was not found" : `the engine's program does not start (${done.why})`)
             : `the engine's check said no result: ${(done.err.trim().split(/\r?\n/).at(-1) || `status ${done.code}`).slice(0, 300)}`;
         return { ok: false, file: files.model, errors: [why], warnings: [], repacked: { tensors: 0, by: [] } };
     }

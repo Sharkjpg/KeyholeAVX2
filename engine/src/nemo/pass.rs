@@ -7,6 +7,7 @@ use super::Nemo;
 use super::exec::{Exec, Finished, Hand, Next, Seen};
 use super::hand::{Cpu, Times};
 use super::ledger;
+use super::mend;
 use super::moves::{Chosen, Due, PIECE};
 use super::plan::{self, Buf, Plan, Rows, Run, SHORT, Slice};
 use super::shape::Moe;
@@ -169,13 +170,21 @@ impl Nemo {
             let over = done == tokens.len();
             let (kind, at) = (if over && logits != Rows::None { Kind::Prompt } else { Kind::Piece }, self.pos);
             progress::reading(before, tokens.len(), &[piece.len()], &self.stats, || self.held_by_stage());
-            self.goes_on(piece, if logits == Rows::Last && !over { Rows::None } else { logits }, kind, &mut |share| on((before as f64 + share * piece.len() as f64) / tokens.len() as f64))?;
+            let went = self.goes_on(piece, if logits == Rows::Last && !over { Rows::None } else { logits }, kind, &mut |share| on((before as f64 + share * piece.len() as f64) / tokens.len() as f64));
+            if let Err(e) = went {
+                return Err(self.mended(e));
+            }
             self.lookup.iter_mut().for_each(|lookup| lookup.put(at, piece));
             // At a prompt's end, where the next one will most likely part from it, and now and then inside a long one.
             self.keep(if over && logits != Rows::None { 0 } else { EVERY });
             match logits {
                 Rows::All => out.extend_from_slice(self.logits(0..piece.len())),
-                Rows::Last if over => out.extend_from_slice(self.logits(0..1)),
+                Rows::Last if over => {
+                    if !mend::numbers(self.logits(0..1)) {
+                        return Err(self.mends());
+                    }
+                    out.extend_from_slice(self.logits(0..1));
+                }
                 _ => {}
             }
         }

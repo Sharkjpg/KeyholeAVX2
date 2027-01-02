@@ -13,7 +13,8 @@ With UD-IQ4_XS, 32 GB, the app's default:
 | Graphics card | Writes | Reads | Processor | RAM | Keyhole |
 |---|---:|---:|---|---:|---|
 | RX 7900 XTX 24 GB | **419** | **2,989**\* | Ryzen 9 7950X | 64&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
-| RX 9070 XT 16 GB | **359** | **3,794** | Ryzen 7 9800X3D | 32&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/39), [0.1.32](https://github.com/iTroy0/Keyhole/issues/63) |
+| RX 9070 XT 16 GB | **380** | **4,063** | Ryzen 7 7800X3D | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/136) |
+| Radeon AI PRO R9700 32 GB | **376** | **3,504** | Ryzen 7 9700X | 64&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/134) |
 | RX 9070 16 GB | **347** | **3,308** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/65) |
 | RX 7900 GRE 16 GB | **326** | **3,065** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.30, 0.1.34 |
 | RX 7800 XT 16 GB | **270** | **2,325** | Intel, 16 threads, 2.6 GHz | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54), [0.1.32](https://github.com/iTroy0/Keyhole/issues/67) |
@@ -23,6 +24,8 @@ With UD-IQ4_XS, 32 GB, the app's default:
 | Radeon 780M | **53** | **326** | Ryzen 7 8745H | 48&nbsp;GB | [0.1.34](https://github.com/iTroy0/Keyhole/issues/118) |
 | Radeon 890M | **47** | – | Ryzen AI 9 HX PRO 370 | 96&nbsp;GB | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
 | Radeon 740M, UD-Q2_K_XL | **19** | **65** | Ryzen 5 220 | 32&nbsp;GB | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |
+
+The R9700 was held to 210 W; its stock limit is 300.
 
 By file, on the RX 7900 GRE:
 
@@ -51,9 +54,10 @@ With GSQ-RCO-IQ3_XXS, 13 GB. Of this model Faster reading writes the replies fas
 
 | Graphics card | Writes | Reads | Processor | RAM | Keyhole |
 |---|---:|---:|---|---:|---|
-| RX 9070 XT 16 GB | **258** | **1,430** | Ryzen 7 5700X3D | 24&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/129#issuecomment-8289686281) |
-| RX 9070 16 GB | **235** | **1,058** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/117#issuecomment-8288698612) |
+| RX 9070 XT 16 GB | **258** | **1,414** | Ryzen 7 7800X3D | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/135) |
+| RX 9070 16 GB | **254** | **1,188** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/138) |
 | RX 7900 GRE 16 GB | **189** | **1,116** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.35 |
+| RX 6800 XT 16 GB | **94** | **280** | Core i3-12100F | 32&nbsp;GB | [0.1.34](https://github.com/iTroy0/Keyhole/issues/137) |
 | Radeon 780M | **27** | **173** | Ryzen 7 8745H | 48&nbsp;GB | [0.1.35](https://github.com/iTroy0/Keyhole/issues/118#issuecomment-8287578398) |
 | Vega Frontier Edition 16 GB | **26** | **58** | Core i5-9600K | 16&nbsp;GB | [0.1.35](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8287491357) |
 

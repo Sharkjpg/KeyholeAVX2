@@ -5,7 +5,8 @@
 // The revision 2026-07-28 has no hello: each request names the revision and what the client offers in its `_meta`, and
 // a server says what it speaks when it is asked (server/discover). The revisions before it begin with a hello
 // (initialize). A server is asked server/discover first; one that answers it with the newest revision is spoken to so,
-// and one that answers otherwise (an older server has no such method), or not in time, gets the hello. Over HTTP an
+// and one that answers otherwise (an older server has no such method), or not in time, gets the hello. A program that
+// ends at it is started anew for the hello: those built on some older SDKs end at any request before it. Over HTTP an
 // older server that refuses the POSTs of streamable HTTP is reached by its older transport. The client offers the
 // server nothing of its own (no sampling, no roots, no questions to the person): a ping of an older server is
 // answered, any other request of its is "not offered", and a call that asks a question back fails in words.
@@ -21,6 +22,7 @@ const ROUNDS = 8; // the calls again that a tool may ask for (a call answered "i
 const PAGES = 100, MOST = 5000; // the pages of a list of tools, and its tools, at most
 const KEY = { version: "io.modelcontextprotocol/protocolVersion", offers: "io.modelcontextprotocol/clientCapabilities", client: "io.modelcontextprotocol/clientInfo" };
 const NEWER_ERRORS = [-32022, -32021, -32020]; // the newest revision's own refusals: a server that gives one speaks it
+const ENDED = /^it ended \(exit status/; // why a program is gone that ended by itself (wire.mjs)
 
 /** A header's value as the newest revision sends one: as it is where it is plain ASCII, else in base64 between its
  *  marks. */
@@ -34,10 +36,12 @@ const markedWell = t => marked(t).every(([, p]) => typeof p["x-mcp-header"] === 
  *  tools. Gives the link: its revision, how it is reached (`kind`), its instructions and tools, `call`, `alive`,
  *  `close`, and the process's id for a program. `changed` is told when the server has changed its list (and `tools`
  *  holds the new one), `ended` once, with why, when the server is gone. `nudge`: the seconds after which a program that
- *  has not answered the discovery gets the hello as well (NUDGE; the checks set less). */
-export async function connect(server, { cwd = process.cwd(), seconds = START, nudge = NUDGE, changed = () => {}, ended = () => {} } = {}) {
+ *  has not answered the discovery gets the hello as well (NUDGE; the checks set less). `signal`: gives the start up; it
+ *  then fails once the server has ended. */
+export async function connect(server, { cwd = process.cwd(), seconds = START, nudge = NUDGE, signal, changed = () => {}, ended = () => {} } = {}) {
+    if (signal?.aborted) throw new Error("it was ended");
     const waiting = new Map(), client = { name: "keyhole", version: VERSION };
-    let last = 0, gone = "", closed = false, era = "", version = "", session = "", offers = {}, tools = [], instructions = "", wire, listening = null, refreshing = null, again = false;
+    let last = 0, gone = "", closing = null, era = "", version = "", session = "", offers = {}, tools = [], instructions = "", wire, listening = null, refreshing = null, again = false;
     const end = why => {
         if (gone) return;
         gone = why;
@@ -129,6 +133,7 @@ export async function connect(server, { cwd = process.cwd(), seconds = START, nu
         try { return await ask(); } catch (e) {
             if (wire.kind !== "http" || ![400, 404, 405].includes(e.http) || server.kind === "sse") throw e;
             await wire.close();
+            if (closing) throw e;
             reach("sse");
             return ask();
         }
@@ -159,6 +164,11 @@ export async function connect(server, { cwd = process.cwd(), seconds = START, nu
             if (versions.includes(NEWEST)) return newest(said);
             if (!OLDER.some(v => versions.includes(v))) throw new Error(`it speaks the protocol's versions ${versions.join(", ").slice(0, 80) || "(none named)"}, and this client ${SPOKEN.join(", ")}`);
         } else {
+            if (e.gone && !nudged && !closing && ENDED.test(gone)) { // one that cannot run at all ends again, and says so
+                gone = "";
+                reach("stdio");
+                return older(await hello());
+            }
             if (e.gone || e.auth || e.unreached || (e.timeout && !nudged)) throw e;
             const supported = Array.isArray(e.data?.supported) ? e.data.supported : null;
             if (e.code === -32022 && supported && !supported.some(v => SPOKEN.includes(v))) throw new Error(`it speaks the protocol's versions ${supported.join(", ").slice(0, 80)}, and this client ${SPOKEN.join(", ")}`);
@@ -236,14 +246,14 @@ export async function connect(server, { cwd = process.cwd(), seconds = START, nu
         }
     }
 
-    async function close() {
-        if (closed) return;
-        closed = true;
+    /** Ends the server, once however often it is asked; resolves when it has ended. */
+    const close = () => (closing ??= (async () => {
         listening?.abort();
         if (era === "older" && wire.kind === "http" && session) await wire.remove(headers({}, false));
         end("it was ended");
         await wire.close();
-    }
+    })());
+    signal?.addEventListener("abort", close, { once: true });
     try {
         await find();
         tools = await list();
@@ -256,6 +266,6 @@ export async function connect(server, { cwd = process.cwd(), seconds = START, nu
     } catch (e) {
         const why = gone || e.message;
         await close(); // a start that failed leaves no process behind
-        throw Object.assign(new Error(e.timeout ? `it gave no answer in ${e.timeout} s` : /^it ended \(exit status/.test(why) ? `${why} before it answered: its command, run in a terminal, says why` : why), { auth: e.auth });
+        throw Object.assign(new Error(e.timeout ? `it gave no answer in ${e.timeout} s` : ENDED.test(why) ? `${why} before it answered: its command, run in a terminal, says why` : why), { auth: e.auth });
     }
 }

@@ -137,7 +137,7 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
   looked in, **Go to Models**, and **Add a file of your own**. Where the folder **Model files** names is not there (its drive not plugged in), the
   card says so instead.
 - **Your own files** stand in the same list, under the files of the catalog: another maker's file of Qwen4-35B-A3B, Muse Glimmer 1.5 or
-  Qwen3.8-Flash-Next, a fine-tune, an uncensored copy. **Add a file of your own…**, the list's last entry, opens the file dialog (of a split file choose the first part);
+  Qwen3.8-Flash-Next, a fine-tune, an uncensored copy. **Add a file…**, beside the list, opens the file dialog (of a split file choose the first part);
   the engine reads the file's header (`keyhole-engine inspect`, no GPU, a second) and says which model it is, and the file is on the list, chosen, under its
   own name. It stays where it is: nothing is copied or moved. A file of another model is refused with the engine's reason. Everything on the card is then as for a file of the catalog: its model and
   packing, where it will lie in this PC's memory, the efforts and contexts of its model, the settings, **Start**.
@@ -288,7 +288,7 @@ start", where **Dismiss** puts it away. On the PC of the records Windows 11 wrot
 
 ## Models
 
-Every file the app knows, a tab a family of models; under it its kinds: the original, other makers' builds of it, its uncensored copies and its fine-tunes. Over the tabs, a download under way, whatever model is shown: its file, what
+Every file the app knows, a tab a family of models; under it, as the tabs of one bar, its kinds: the original, other makers' builds of it, its uncensored copies and its fine-tunes. Over the tabs, a download under way, whatever model is shown: its file, what
 came of it, its speed, the time left and the folder it comes into, **Pause** and **Cancel**, and how many wait after it
 (a check by its SHA-256 has **Stop**); its model's tabs and the top bar's **Models** carry how far it is. Then a line on
 this PC as the fit is reckoned for it (its card, what other programs hold of its VRAM, its RAM and what of it the
@@ -316,7 +316,7 @@ page scrolls to it): its whole name and
 tags, its state with everything that can be done to it, where its experts are on this PC (those VRAM holds at a load
 and once the context is full, the RAM a start locks, what the drive is read for), and its facts: its size, what a
 download would fetch, its distance, its packing, its words and its repository. Over the table are the model's extras
-(the drafting head, its 4-bit copy, the vision file), each a button that shows it in the panel, and where a start of
+(the drafting head, its 4-bit copy, the vision file), the same on the tab of every kind, each a button that shows it in the panel, and where a start of
 the model would go without one, a line that says what that costs, with **Download them**. What can be done:
 
 - **Use it**, in place of **Download**, where all of the file is on this PC already in another program's folder (below).
@@ -325,8 +325,9 @@ the model would go without one, a line that says what that costs, with **Downloa
 - On this PC: **Check** (each shard read and compared with its SHA-256; one that differs is named, not deleted),
   and **Delete** (a second click confirms; not while the engine runs).
 
-The folder the files go to is beside the title, with **Change folder…** (the setting **Model files**). A download takes
-each missing shard from the file's repository at the revision Keyhole pins (`app/models/catalog.mjs`) into `NAME.part`;
+The folder the files go to is beside the title, with **Change folder…** (the setting **Model files**); a download that is
+under way then still comes whole into the folder it began in. A download takes each missing shard
+from the file's repository at the revision Keyhole pins (`app/models/catalog.mjs`) into `NAME.part`;
 **Pause** keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file. A file of your own
 in that folder under the name of one of the list, known by its size, is neither written over nor deleted: **Download** says that
 another file has the name, and **Add a file…** runs yours as it is. A shard is checked
@@ -348,7 +349,8 @@ and what came is kept.
 need not come again (`app/models/elsewhere.mjs`). At its start, and with **look again**, the app looks through the folders where
 those programs keep them: Hugging Face's cache (`HF_HUB_CACHE`, `HF_HOME`, else `.cache/huggingface/hub` in your home folder),
 which Lemonade uses too, the folders in Lemonade's `config.json` and in LM Studio's settings, and on Linux the folder of
-Lemonade's service. **Import from a folder…**, over the table, looks through one you choose. What it finds stands in a line over the tabs,
+Lemonade's service. **Import from a folder…**, over the table, looks through one you choose, which may be Keyhole's own, with a
+file that you put there yourself. What it finds stands in a line over the tabs,
 "Already on this PC, in the Hugging Face cache: ...", with **Use it**, and each such file has **Use it** in place of **Download**.
 
 It has to be the very file: Keyhole runs the files of its list, byte for byte, and another build or size of the same model is not
@@ -379,8 +381,8 @@ downloaded, made or started in its place until it is back or another folder is c
 unsloth's of 2026-12-07). The app reads such a file once, while no engine runs, to learn which release it is, and keeps
 what it read in `sums.json` by the file's path, size and time of writing. An earlier release is marked so, with
 **Update**: the newer one comes as any download does and takes the file's name once checked (it begins only while no
-engine runs; **Cancel** keeps the earlier one). A file made on this PC from it (the head's 4-bit copy) is made again
-after.
+engine runs; **Cancel** keeps the earlier one). What a download of the earlier one had brought before it was paused is not
+gone on with: the newer one begins anew. A file made on this PC from it (the head's 4-bit copy) is made again after.
 
 **Made on this PC.** Qwen4-35B-A3B's IQ4_NL-experts files (the stock model's and the uncensored copy's) and the head's
 4-bit copy are not downloaded: **Make** has the engine make one (`keyhole-engine make`) from its source, once that is
@@ -388,7 +390,8 @@ here and while no engine runs, holding the rig as a start does. The engine write
 llama.cpp's `llama-quantize` (b12977) made ([qwen4-35b.md](qwen4-35b.md), sections 9 and 10;
 [results/files.md](../results/files.md#the-model-files-made-on-this-pc-the-engines-make-against-llama-quantizes-files)), and the app checks it by its SHA-256 before it takes its name. The
 4-bit-experts file's second part is the 8-bit file's own, linked to it. While it is made, its panel shows the engine's
-progress and **Stop** (nothing of it is kept). The files with 4- and 5-bit experts use the head's 4-bit copy in place of
+progress and **Stop** (nothing of it is kept). A file of another size that has its name already is not written over.
+The files with 4- and 5-bit experts use the head's 4-bit copy in place of
 the 8-bit head where it is here (a draft step of 1.0 to 1.2 ms for 1.7, and 385 experts more in VRAM; the text is the
 same).
 
@@ -418,7 +421,7 @@ only for some uses.
 
 What a file does on this PC, measured in one click, and what this PC's graphics card can be tuned to for it. On top a file
 is chosen from a list: those that can be measured (Qwen4-35B-A3B's own files, NemoChonk-Nano's and Muse Glimmer's that are here, and files of
-one's own that are Qwen4-35B-A3B's), then those that only a tune covers (the fine-tunes); with none here the button leads to Models.
+one's own of these models), then those that only a tune covers (the fine-tunes); with none here the button leads to Models.
 Under it, the parts stay where they are before, during and after a measurement (`app/web/screens/benchmark*.js`):
 
 - **Four figures**: writing, reading a tool's result, reading a long prompt, and the tokens a pass with the share of the
@@ -504,11 +507,11 @@ order:
 
 1. Where the reply was written without a drafting head, that is the limit: each pass of the GPU writes one token (an
    RX 9070 XT wrote 141.6 tok/s without one and 327.4 with it, [issue #33](https://github.com/iTroy0/Keyhole/issues/33)).
-   The change is where to get one: the Models page, or the **Drafting head** of a file of one's own under **Use own
-   model**; none is named where a setting or a switch leaves the head out. NemoChonk-Nano still drafts by copying from
+   The change is where to get one: the Models page, or for a file of one's own the Start page with it chosen; none is
+   named where a setting or a switch leaves the head out. NemoChonk-Nano still drafts by copying from
    the context without its head, which the line and the report's row of tokens a pass then say.
 2. Where the engine's VRAM at the load and the other programs' together pass the card less the 0.5 GB Windows keeps,
-   the GPU's memory is overfull (Windows keeps part of it in RAM): close them, or a lower **VRAM for experts, at most**.
+   the GPU's memory is overfull (part of it is kept in RAM): close them, or a lower **VRAM for experts, at most**.
    Not on an integrated GPU: its memory is the PC's RAM, and its size here is the driver's budget of it, which leaves
    out what other programs hold. There the VRAM they hold is no reason in rule 4 either.
 3. Where the CPU's experts and the drive's reads take 30% of a token or less, the GPU itself is the limit; no change.
@@ -549,7 +552,7 @@ unverified) and **Forget** (asked first: the defaults run from the engine's next
 family's built-in ones, the defaults), and what the tune gained in writing and in reading, with "left as built" for a gain too small to
 keep; then a sentence: when the card was tuned and with which driver, when it was checked and the defaults found best, that the driver
 changed since and the defaults run until a Re-check, or that it is not tuned yet. A file of your own that is
-Qwen4-35B-A3B's is tuned like the list's. The Start page has one small line under
+Qwen4-35B-A3B's or NemoChonk-Nano's is tuned like the list's. The Start page has one small line under
 the file chosen, for every card a tune covers: the link **Tune for this card**, which opens the tab at that card, and the state in a few
 words, marked where a tune can matter. No window pops up, and a tune starts from the tab's card only. While another file's
 tune is under way, the card says so and its buttons wait.
@@ -646,13 +649,17 @@ runs; the rest at the engine's next start.
 
 ## A conversation
 
-The model works in the folder chosen on the Start page (at the first start, `Documents\Keyhole`, made then). Choosing
-another folder at a start forgets what the session allowed and begins a new conversation; the old one is kept. The
-system text the model gets names the folder, the day and how to work there (`app/host/folder.mjs`).
+The model works in the folder chosen on the Start page (at the first start, `Documents\Keyhole`, made then, or `Keyhole` in
+your home folder where Documents takes no new folder). Choosing
+another folder at a start forgets what the session allowed (not **Ask first: off**, which stays until you change it or close
+Keyhole) and begins a new conversation; the old one is kept. The
+system text the model gets names the folder, the day and how to work there (`app/host/folder.mjs`). The day is the one the
+conversation began on, so that the engine goes on from what it has read of it; a later one is told with your message.
 
 A conversation is written at each step of a turn. A write that fails (a full drive, the file held by an antivirus or a
 backup program) is a note in the conversation, once until a write succeeds again: the conversation stays whole while
-the app is open and is written at its next change, and the turn goes on and ends as it would. A conversation's file
+the app is open, also when you go on to another one, and is written as soon as that can be done, and the turn goes on and
+ends as it would. A conversation's file
 that is not in the form the app writes (damaged, or edited by hand) is not opened; the app says so and leaves the file
 as it is.
 
@@ -700,7 +707,7 @@ asked. The file stops growing at 10 MB. At most 4 jobs run at once; a fifth is r
 
 The command's row shows the job: its last lines, where its output goes and **Stop job N** while it runs; then `exit X ·
 S s`, or that it was stopped. A turn's end does not end a job; the app's end does, and so does dropping the reply that
-started it ("The last message again" above). When a job ends, the model is told in
+started it ("The last message again" above) or deleting its conversation. When a job ends, the model is told in
 one line, `Background job N (COMMAND) ended: exit X after S s; output: PATH`, with its last 3 lines of output: with the
 next tool result while it works, else with your next message. No turn starts by itself.
 
@@ -777,8 +784,9 @@ installed programs, holds Keyhole itself, or is where programs keep their settin
 Keyhole's own folder there, or a folder that holds them; `~/.config` and `~/.local/share` on Linux), a file there can be
 something that runs later (by Windows, a shell, or Keyhole's launchers) or a setting a program obeys at its next start
 (Keyhole's `settings.json` says whether you are asked). There every read and every write is asked, one at a time, with
-no answer for the session, and the Start page says why. The folder of temporary files inside `%LOCALAPPDATA%` is not
-wide.
+no answer for the session, and the Start page says why. A server on this PC is such a folder's own only if you started it
+from the pane, since the command lines of your other programs name the folder too. The folder of temporary files inside
+`%LOCALAPPDATA%` is not wide.
 
 **Undo.** Before every write and edit the host keeps the file as it was, and after it the file as it became (texts up
 to 1 MB). The call's row has **Undo**: it puts the file back if the file is still as that call left it; a file changed
@@ -873,7 +881,9 @@ which is folded until opened while none is switched on. The list comes from thre
 - **The app's own list**, which the card adds to, edits and empties. **Add a server** takes a program (its command, its
   arguments a line each, its variables) or a server on the web (its address, its headers); **Paste from a README** takes
   the snippet a server's README gives: `{"mcpServers": {...}}` (Claude Code's and Claude Desktop's form), VS Code's
-  `{"servers": {...}}`, or one entry with its `"name"`, comments and trailing commas passed over. It is kept as
+  `{"servers": {...}}`, or one entry with its `"name"`, comments and trailing commas passed over. Where VS Code's form has
+  `${input:ID}` in a key's place, for a value that VS Code asks its user for, the server's row says so, and the value is
+  given under **Edit**. The list is kept as
   `mcp-servers.json` beside the app's settings, in the form of Claude Code's configuration, so that an entry can be
   copied between the two. On Windows a command `npx`, `uvx` or a `.cmd` is kept as `cmd /c npx ...`, as Claude Code
   advises, where none of its words holds a character `cmd` would read. A README's `autoApprove` or `alwaysAllow` is not
@@ -884,8 +894,8 @@ which is folded until opened while none is switched on. The list comes from thre
 
 A name in two places is the first one's, and its row says over which it stands. A folder's `.mcp.json` is not read: a
 repository someone else wrote would name the programs it starts. In every entry `${VAR}` and `${VAR:-default}` are this
-PC's variables, as Claude Code expands them; an entry that names a variable that is not set, with no default, cannot
-start, and its row says which.
+PC's variables, as Claude Code expands them, and so is `${env:VAR}`, as VS Code writes one; an entry that names a variable
+that is not set, with no default, cannot start, and its row says which.
 
 **Keys.** A key belongs in a variable (a program's) or a header (a web server's). Their values go to the server's
 process or its requests and nowhere else: never to the page, the host's log or the model. The card shows their names;

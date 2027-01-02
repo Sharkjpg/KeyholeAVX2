@@ -553,6 +553,7 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
         free: Cell::new(true),
         half: 0,
         still: how.still,
+        unsound: false,
         pos: 0,
         copy: 0,
         places: Places::default(),

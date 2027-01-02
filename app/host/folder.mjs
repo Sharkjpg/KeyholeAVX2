@@ -1,6 +1,7 @@
 // The working folder: whether it is too wide to be one project's, where git stops looking above it, what the model
-// is told of it, and the Documents folder where the app makes its first one.
+// is told of it, and the first one, which the app makes in the Documents folder.
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DATA, KEYHOLE, SHELL, WINDOWS, fold, slash, under } from "../common.mjs";
@@ -51,14 +52,17 @@ export function ceiling(root, own = KEYHOLE) {
     return under(root, own) && fold(root) !== fold(own) ? slash(own) : "";
 }
 
+/** The day of `time`, of now unless it is given, as the model is told it: 2027-01-02. */
+export const dayOf = (time = Date.now()) => new Date(time).toLocaleDateString("sv");
+
 /** What the model is told before anything else: how to work here, then where it is. The same bytes in every request
- *  of a session (the engine keeps its context only as far as a prompt starts as the last one did), so the date is
- *  the day and nothing in it changes. The folder and the day are its last line (`told` puts what else there is to say
- *  before it): all before them is the same in every chat of every folder and day, and the engine reads it once. Short:
- *  it is in every prompt. `show`: the tool Show is offered (the app's setting
- *  "Let the model open the preview"); either way the model learns what the person can see beside the chat. `look`: the
- *  tool Look is offered (the model sees pictures, and the host has a browser: start.mjs). */
-export function instructions(root, day = new Date().toLocaleDateString("sv"), show = true, look = false) {
+ *  of a conversation (the engine keeps its context only as far as a prompt starts as the last one did), so the date is
+ *  the day, the one the conversation began on (`chat.day`; message.mjs tells a later one), and nothing in it changes. The
+ *  folder and the day are its last line (`told` puts what else there is to say before it): all before them is the same in
+ *  every chat of every folder and day, and the engine reads it once. Short: it is in every prompt. `show`: the tool Show is
+ *  offered (the app's setting "Let the model open the preview"); either way the model learns what the person can see beside
+ *  the chat. `look`: the tool Look is offered (the model sees pictures, and the host has a browser: start.mjs). */
+export function instructions(root, day = dayOf(), show = true, look = false) {
     return "You are an assistant running on this PC, in Keyhole's chat window: you answer questions and you work on code, in the working folder named below.\n"
         + "- Do what was asked, fully, in the simplest form that works, and add nothing that was not asked for.\n"
         + "- Name a file by its path from the working folder, as index.html or src/app.js, in the tools and in commands.\n"
@@ -78,13 +82,25 @@ export function told(system, words) {
     return `${system.slice(0, at)}\n\n${words}\n\n${system.slice(at + 1)}`;
 }
 
+/** A text in Windows' registry, or "". `reg` writes to a pipe in its console's older encoding, so cmd sets that console, which
+ *  is its own and has no window, to UTF-8 first: the path of a Documents folder whose person's name has a ü came with a
+ *  mark that stands for any unknown letter in its place, and the letters of another script as question marks. */
+export function registry(key, name) {
+    const said = spawnSync(process.env.ComSpec || "cmd.exe", [`/d /s /c "chcp 65001 >nul & reg query "${key}" /v "${name}""`], { encoding: "utf8", windowsHide: true, windowsVerbatimArguments: true }).stdout ?? "";
+    return /\sREG_(?:EXPAND_)?SZ\s+(.+)/.exec(said)?.[1].trim() ?? "";
+}
+
 /** `name` in the person's Documents folder, where Windows keeps it (OneDrive may hold it elsewhere). */
 export function documents(name) {
-    let dir = path.join(os.homedir(), "Documents");
-    if (WINDOWS) {
-        const said = spawnSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "/v", "Personal"], { encoding: "utf8", windowsHide: true }).stdout ?? "";
-        const found = /Personal\s+REG_(?:EXPAND_)?SZ\s+(.+)/.exec(said);
-        if (found) dir = found[1].trim().replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all);
-    }
-    return path.join(dir, name);
+    const found = WINDOWS && registry("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "Personal");
+    return path.join(found ? found.replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all) : path.join(os.homedir(), "Documents"), name);
+}
+
+/** The folder in which the tools begin where the settings name none that is there, made if it is not: Keyhole in Documents, or
+ *  in the home folder where Documents takes no new one (it is on a drive or a share that is away, or Windows' Controlled
+ *  folder access keeps programs out of it). The app did not open at all there. */
+export function firstFolder(dirs = [documents("Keyhole"), path.join(os.homedir(), "Keyhole")]) {
+    let why;
+    for (const dir of dirs) try { fs.mkdirSync(dir, { recursive: true }); return dir; } catch (e) { why ??= e; }
+    throw why;
 }

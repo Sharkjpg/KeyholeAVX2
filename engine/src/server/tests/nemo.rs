@@ -6,7 +6,7 @@ use super::mistral::{By, Heard, tools};
 use super::*;
 use crate::gguf::{self, Gguf};
 use crate::gpu::Gpu;
-use crate::model::{Model, Need, Parked, Picture, Piece, Plan, Saved, Stay};
+use crate::model::{Broken, Model, Need, Parked, Picture, Piece, Plan, Saved, Stay};
 use crate::nemo::{Nemo, Opening, tiny};
 use crate::sampling::Row;
 use crate::sources::testfile;
@@ -40,6 +40,8 @@ struct Seen {
     left: Vec<(Vec<u32>, Vec<usize>)>,
     /// From the written token of this number on, counted down, the file is short, until a read of it fails.
     breaks: Option<usize>,
+    /// The next token written ends the reply as broken numbers do.
+    broken: bool,
     /// The pictures it was last given: each one's place, and how many numbers its rows are.
     shown: Vec<(usize, usize)>,
     /// Bytes of RAM that its experts lent, all requests together, and what they have not taken back.
@@ -146,6 +148,9 @@ impl Model for Spied {
     fn write(&mut self, token: u32, pick: &mut dyn FnMut(Row, Option<u32>) -> (u32, bool)) -> io::Result<()> {
         let short = {
             let mut seen = self.seen.lock().unwrap();
+            if std::mem::take(&mut seen.broken) {
+                return Err(io::Error::other(Broken("1 experts in memory were damaged".into())));
+            }
             let at = seen.held.len();
             seen.written.push(at);
             seen.held.push(token);
@@ -609,6 +614,33 @@ fn conversations_in_turn_are_parked() {
             (texts[i], last[i]) = (on, h);
         }
     }
+}
+
+/// A reply that ends because the model's numbers are broken: its client is told, and nothing that was computed before it is gone on with, neither its own conversation nor the
+/// one parked meanwhile nor what the drive kept of the two. The engine stays, and the first requests have the replies of an engine that has just started.
+#[test]
+fn broken_numbers_take_all_that_was_computed_with_them() {
+    let twin = ways().pop().expect("the twin at least");
+    let path = testfile::dir(&format!("served-broken-{twin}")).join("small.gguf");
+    let kept = testfile::dir(&format!("served-broken-chats-{twin}"));
+    tiny::write_of(&path, VOCAB as u64, 40, 7);
+    let small = Small { path, ctx: 4096, seen: Default::default() };
+    let dir = kept.clone();
+    let s = small.starts(twin, move |s, path| s.saves(&dir, 1 << 30, vec![path.to_path_buf()]));
+    let (a, b) = (long("A", 2150), long("B", 2250));
+    let (one, two) = (hears_chat(&s, "a", &a, 12), hears_chat(&s, "b", &b, 12));
+    let on = a.clone() + &goes_on(&one, "And then?");
+    let three = hears_chat(&s, "a", &on, 12); // which parks the other and has it kept
+    assert_eq!(three.tokens[1], one.held());
+    assert!(["a", "b"].iter().all(|id| kept.join(id).join("index").is_file()));
+
+    small.seen.lock().unwrap().broken = true;
+    let last = on + &goes_on(&three, "Why?");
+    let said = s.post("/v1/chat/completions", &format!(r#"{{"messages": [{last}], "keyhole_chat": "a", "temperature": 0, "max_tokens": 12}}"#));
+    assert!(said.status == 500 && said.body.contains("1 experts in memory were damaged"), "{said:?}");
+    assert!(["a", "b"].iter().all(|id| !kept.join(id).exists()));
+    assert_eq!((hears_chat(&s, "a", &a, 12), hears_chat(&s, "b", &b, 12)), (one, two));
+    small.holds_its_own_text();
 }
 
 /// With KEYHOLE_SAVED_UNNAMED a conversation that no client named is kept as a named one is: each under its own name,

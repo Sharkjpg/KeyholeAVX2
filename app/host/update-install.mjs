@@ -21,7 +21,7 @@
 // Then the new Keyhole.exe, at the same path as the old one, is started once this app's window is gone and waits for
 // this one to end (at most 40 s), and this app quits, the engine stopped first (host/start.mjs, `restart`). Shortcuts to
 // Keyhole.exe keep working.
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -36,7 +36,26 @@ const TAR = WINDOWS ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System
  *  its archive is called in what the page and the log say. */
 const PROGRAM = WINDOWS ? "Keyhole.exe" : "Keyhole", NODE = WINDOWS ? "runtime\\node.exe" : "runtime/bin/node", ARCHIVE = WINDOWS ? "zip" : ".tar.gz";
 const refuse = (status, words) => Object.assign(new Error(words), { status });
-const run = (exe, args) => new Promise(resolve => execFile(exe, args, { windowsHide: true, maxBuffer: 64 << 20 }, (e, out, err) => resolve({ ok: !e, out: String(out), err: String(err || e?.message || "") })));
+/** tar run on the archive `file` in the folder `dir`, `what` -t or -x. Windows' tar reads its command line in the PC's older
+ *  encoding, which has no sign for some letters: it could not open a zip under a folder named in another script than the PC's.
+ *  So there the archive is its standard input and `dir` its current folder, and no path is on the line. (GNU's tar takes no
+ *  compressed archive from there.) */
+const run = (tar, what, file, dir) => new Promise(resolve => {
+    const from = WINDOWS ? fs.openSync(file, "r") : "ignore", child = spawn(tar, [what, "-f", WINDOWS ? "-" : file], { cwd: dir, windowsHide: true, stdio: [from, "pipe", "pipe"] });
+    if (WINDOWS) fs.closeSync(from);
+    let out = "", err = "";
+    child.stdout.setEncoding("utf8").on("data", text => (out += text));
+    child.stderr.setEncoding("utf8").on("data", text => (err += text));
+    child.on("error", e => resolve({ ok: false, out, err: e.message })).on("close", code => resolve({ ok: code === 0, out, err }));
+});
+
+/** Does `what` to a file or a folder that was written a moment ago, tried again for `ms` where Windows refuses it: another
+ *  program has it open just then, an antivirus that looks through what is new, or the search's indexer. */
+async function patiently(what, ms) {
+    for (const until = Date.now() + ms; ; await new Promise(resolve => setTimeout(resolve, 200))) {
+        try { return what(); } catch (e) { if (!["EPERM", "EACCES", "EBUSY", "ENOTEMPTY"].includes(e.code) || Date.now() > until) throw e; }
+    }
+}
 
 /** A release's list of its own files, one a line with /, written by app/release/pack.mjs: what a later update replaces,
  *  and what it moves away where the later release has it no more. The releases before 0.1.7 have none: an update from
@@ -334,22 +353,22 @@ export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.
             if (got !== size || sha !== given) throw new Error(`the download is not the release's ${ARCHIVE} (its SHA-256 ${sha.slice(0, 12)}…, ${got} bytes; the release's ${given.slice(0, 12)}…, ${size}): nothing was unpacked`);
             if (!ours(r, sha, signature)) throw new Error(`Keyhole ${r.version} was not installed, because the signature beside its file (${name}${SIG}) is not the project's for that file, so the project may not have made it. ${stays}`);
             // Every name in the archive under its one top folder, and none that climbs out of it.
-            const listing = await run(tar, ["-t", "-f", file]);
+            const listing = await run(tar, "-t", file, scratch);
             if (!listing.ok) throw new Error(`tar could not read the ${ARCHIVE}: ${listing.err.trim().split("\n")[0]}`);
             const names = listing.out.split(/\r?\n/).filter(Boolean);
             if (!names.length || names.some(n => !(n === top + "/" || n.startsWith(top + "/")) || n.split(/[\\/]/).includes("..") || n.includes(":"))) throw new Error(`the ${ARCHIVE} does not hold one folder ${top} alone`);
             set({ phase: "unpacking", version: r.version });
             fs.rmSync(at.part, { recursive: true, force: true }); // what an earlier try left
             fs.mkdirSync(at.part, { recursive: true });
-            const unpacked = await run(tar, ["-x", "-f", file, "-C", at.part]);
+            const unpacked = await run(tar, "-x", file, at.part);
             if (!unpacked.ok) throw new Error(`tar could not unpack the ${ARCHIVE}: ${unpacked.err.trim().split("\n")[0]}`);
             if (!whole(path.join(at.part, top))) throw new Error(`the ${ARCHIVE} does not hold Keyhole: no ${PROGRAM} to run or no ${path.join("app", "main.mjs")} in it`);
-            fs.renameSync(path.join(at.part, top), at.staged);
+            await patiently(() => fs.renameSync(path.join(at.part, top), at.staged), 10_000);
             fs.writeFileSync(at.signature, signature);
             set({ phase: "ready", version: r.version });
         } finally {
-            fs.rmSync(file, { force: true });
-            fs.rmSync(at.part, { recursive: true, force: true });
+            // One that stays all the same is no failure of the update, nor in the place of the one it has.
+            for (const left of [file, at.part]) await patiently(() => fs.rmSync(left, { recursive: true, force: true }), 5000).catch(() => {});
             try { fs.rmdirSync(at.dir); } catch {} // where nothing is left in it
         }
     }

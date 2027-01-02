@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DATA, KEYHOLE, engineExe, fold } from "../common.mjs";
 import { plan } from "../engine/modes.mjs";
-import { shared } from "../engine/rig.mjs";
+import { holder, shared } from "../engine/rig.mjs";
 import { fitHere } from "../fit.mjs";
 import { ITEMS, where } from "../models/catalog.mjs";
 import { downloads, free } from "../models/download.mjs";
@@ -62,7 +62,9 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
         if (lies) say(lies); // a download of it again, tens of GB, may not be what is wanted: Ctrl+C keeps it from coming
         const not = noLoad(start.file, fitHere(start.file, given.pc, +vars.KEYHOLE_CTX, given.loads));
         if (not) say(not); // said before tens of GB come; another PC may be what they are for
-        const running = () => !process.env.KEYHOLE_RIG_HELD && fs.existsSync(lock); // an engine may read the files, or a job holds this PC
+        // An engine may read the files, or a job holds this PC, while the rig's lock is there; but for a lock whose holder has ended and left it (the PC lost power), which the next start clears.
+        const who = () => { try { return fs.readFileSync(path.join(lock, "who"), "utf8"); } catch { return ""; } }, stale = (await holder(KEYHOLE)) ? null : who();
+        const running = () => !process.env.KEYHOLE_RIG_HELD && fs.existsSync(lock) && who() !== stale;
         const show = progress(process.stderr, { quiet: json || quiet });
         const others = await othersHere(given, folder), from = given.flags.KEYHOLE_ELSEWHERE ?? ""; // from: the folder that --from names
         const d = downloads({ folder: () => folder, others, tell: () => look(), running, sums: path.join(DATA, "sums.json"), failed: (id, e) => (lost = e), ...(get && { get }) });

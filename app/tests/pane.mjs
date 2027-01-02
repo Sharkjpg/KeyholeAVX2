@@ -40,6 +40,7 @@ const root = fs.realpathSync(folder);
     }
     assert.strictEqual(wrong, 0); // every script makes the one text of the other, and keeps only equal lines
     assert.deepStrictEqual(counts("a\nb\nc\n", "a\nB\nc\nd\n"), { add: 2, del: 1 });
+    assert.deepStrictEqual(counts("1\n".repeat(200000), "x\n"), { add: 1, del: 200000 }); // it threw past some 120,000 lines: the change was made and not kept
     assert.deepStrictEqual(hunks("1\n2\n3\n", "1\n2\n3\n"), [{ t: "skip", n: 3 }]);
     assert.strictEqual(unified("x.js", null, "a\nb\n"), "--- /dev/null\n+++ b/x.js\n@@ -0,0 +1,2 @@\n+a\n+b\n");
     const whole = root.replaceAll("\\", "/"), bash = process.platform === "win32" ? "/" + root[0].toLowerCase() + whole.slice(2) : whole; // Git Bash writes C:\\ as /c/
@@ -111,6 +112,14 @@ try {
     const crlf = await post("/api/file", { path: "crlf.txt" });
     assert.strictEqual((await post("/api/save", { path: "crlf.txt", text: "one\ntwo\nthree\n", base: crlf.sum })).done, true);
     assert.strictEqual(fs.readFileSync("crlf.txt", "utf8"), "one\r\ntwo\r\nthree\r\n");
+    // On a drive that is full the file stays as it was, whole, also where an undo writes it: nothing is written in its place.
+    {
+        const write = fs.writeFileSync, mended = path.resolve("crlf.txt"), full = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+        fs.writeFileSync = (to, text, ...how) => { if (typeof to !== "number" && String(to) !== mended) return write(to, text, ...how); write(to, String(text).slice(0, 4), ...how); throw full(); };
+        let noRoom;
+        try { noRoom = await post("/api/save", { path: "crlf.txt", text: "one\n", base: sha("one\r\ntwo\r\nthree\r\n") }); } finally { fs.writeFileSync = write; }
+        assert.deepStrictEqual([noRoom.status, noRoom.error, fs.readFileSync(mended, "utf8"), fs.readdirSync(".").filter(f => f.endsWith(".tmp"))], [500, full().message, "one\r\ntwo\r\nthree\r\n", []]);
+    }
     for (const [wrong, status] of [[".git/config", 403], ["way-out/secret.txt", 403]]) assert.strictEqual((await post("/api/save", { path: wrong, text: "x", base: "" })).status, status, wrong);
     await until(() => state.files.changed[0].path === "crlf.txt", "the saves in the list");
     assert.deepStrictEqual(state.files.changed.slice(0, 2).map(c => [c.path, c.by, c.what, c.count]), [["crlf.txt", "you", "Save", 1], ["app.js", "you", "Save", 3]]);
@@ -178,6 +187,23 @@ try {
     atomic(path.resolve("site/style.css"), "h1 { color: teal; }\n");
     await until(() => state.changed.at > again && state.changed.files.includes("site/style.css"), "the write to be told");
     assert.ok(!state.changed.files.some(f => f.endsWith(".tmp")), state.changed.files.join(", "));
+    // Where more changes at once than the system can name (a branch checked out, an install), its watch gives a change
+    // without a name: told as `many`, with what it did name, so that the pane reads anew what it shows.
+    {
+        const { watcher } = await import("../host/watch.mjs"), was = fs.watch, told = [];
+        let heard = null;
+        fs.watch = (dir, how, fn) => { heard = fn; return { on() {}, close() {} }; };
+        const w = watcher({ root }, { emit: e => told.push([e.changed.files, e.changed.many]) });
+        try { w.follow(); } finally { fs.watch = was; }
+        for (const name of ["node_modules/a.js", null]) heard("change", name);
+        await until(() => told.length === 1, "the nameless change to be told");
+        for (const name of [path.join("site", "style.css"), null, "node_modules/b.js"]) heard("change", name);
+        await until(() => told.length === 2, "the next burst to be told");
+        heard("change", "node_modules/c.js");
+        await sleep(300);
+        w.stop();
+        assert.deepStrictEqual(told, [[[], true], [["site/style.css"], true]]);
+    }
     // Show: the model puts a file before the user, never asked, once a reply; the page is told.
     fake.script.push({ blocks: [{ name: "Show", input: { path: "site/index.html", view: "preview" } }, { name: "Show", input: { path: "README.md" } }] },
         { blocks: [{ name: "Show", input: { path: path.join(outside, "secret.txt") } }, { name: "Show", input: { path: "nothing.html" } }] }, { blocks: [{ text: "Shown." }] });
@@ -203,6 +229,24 @@ try {
     const policy = `default-src ${origin} 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri ${origin}; sandbox allow-scripts`;
     assert.deepStrictEqual([state.network, (await fetch(base + "site/")).headers.get("content-security-policy"), (await fetch(svgSnip.address)).headers.get("content-security-policy"), (await fetch(base + "site/style.css")).headers.get("content-security-policy")],
         [false, policy, policy, null]);
+    // An XML file is a page too, whose XHTML's scripts a browser runs: a page could take its frame to one, and send from there.
+    fs.writeFileSync("site/feed.xml", `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>fetch("https://example.invalid/")</script></html>`);
+    const feed = await fetch(base + "site/feed.xml");
+    assert.deepStrictEqual([feed.headers.get("content-type"), feed.headers.get("content-security-policy"), (await feed.text()).startsWith("<?xml")], ["application/xml", policy, true]);
+    fs.rmSync("site/feed.xml");
+    // A load that is left halfway closes the file it read from: a film's, which a page loaded again leaves each time.
+    {
+        fs.writeFileSync("site/film.mp4", Buffer.alloc(20e6));
+        const was = fs.createReadStream, streams = [];
+        fs.createReadStream = (...args) => { const s = was(...args); streams.push(s); return s; };
+        try {
+            await new Promise(resolve => http.get(base + "site/film.mp4", res => res.once("data", () => { res.destroy(); resolve(); })));
+            await until(() => streams.length === 1 && streams[0].closed, "the file of a load that was left to be closed");
+        } finally {
+            fs.createReadStream = was;
+            fs.rmSync("site/film.mp4");
+        }
+    }
     await post("/api/preview-network", { on: true });
     await until(() => state.network === true, "the switch to be told");
     assert.strictEqual((await fetch(base + "site/")).headers.get("content-security-policy"), "sandbox allow-scripts");
@@ -528,6 +572,56 @@ setTimeout(() => { location.href = to + "/frame?" + what; }, 1500);
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".csv-table th")].map(c => c.textContent), [...document.querySelectorAll(".csv-table tbody tr")].map(r => [...r.cells].map(c => c.textContent)), document.querySelector(".csv-table tbody td:last-child").className]`),
         [["id", "item", "price"], [["1", "Mug, teal", "12.50"], ["2", "Plate \"big\"", "8"]], "num-cell"]);
     await page.shot("preview-csv-dark-1240");
+    // A table of 200,000 rows, in 400 KB: its first 1,000 are drawn. It threw, and the pane said that it was reading the file.
+    fs.writeFileSync("long.csv", "n\n" + "1\n".repeat(200000));
+    await page.run(`import("/pane/pane.js").then(p => p.openFile("long.csv"))`);
+    await page.until(`document.querySelectorAll(".csv-table tbody tr").length === 1000 && document.querySelector(".pane-foot").textContent.includes("200,000 rows")`, "the long table");
+    // What the person has selected in a file's text stays while the model works: the view is drawn again where the file has changed.
+    await page.run(`import("/pane/pane.js").then(p => p.openFile("app.js", { view: "code" }))`);
+    await page.until(`document.querySelector(".code-view .ln .t")?.textContent.startsWith("function applyTheme")`, "the code");
+    await page.run(`getSelection().selectAllChildren(document.querySelector(".code-view .ln .t"))`);
+    fake.script.push({ blocks: [{ name: "Glob", input: { pattern: "*.js" } }] }, { blocks: [{ text: "One script." }] });
+    await page.run(`fetch("/api/send", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ text: "List the scripts" }) })`);
+    await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).textContent === "One script."`, "the call and the reply after it");
+    assert.strictEqual(await page.run(`String(getSelection())`), "function applyTheme(pick) {");
+    fs.writeFileSync("app.js", APP_JS.replace("pick) {", "choice) {"));
+    await page.until(`document.querySelector(".code-view .ln .t").textContent === "function applyTheme(choice) {"`, "the file as it is now");
+    fs.writeFileSync("app.js", APP_JS);
+    // A tab closed while the closing of another waits for its answer: the one that was asked about goes, not the one that has its number now.
+    const names = () => page.run(`[...document.querySelectorAll(".pane-file-tab")].map(t => t.dataset.file)`), had = await names();
+    await page.run(`(async () => { const p = await import("/pane/pane.js"); await p.openFile("styles.css", { view: "code" }); await p.openFile("app.js", { view: "code" }); document.querySelector("[data-name=edit]").click(); })()`);
+    await page.until(`document.querySelector(".code-input")`, "the field");
+    await page.run(`(t => { t.value += "// not kept"; t.dispatchEvent(new Event("input")); })(document.querySelector(".code-input"))`);
+    await page.run(`document.querySelector('[aria-label="Close app.js"]').click()`);
+    await page.until(`document.querySelector(".pane-ask")`, "the question before the edit goes");
+    await page.run(`document.querySelector('[aria-label="Close long.csv"]').click()`);
+    await page.until(`!document.querySelector('.pane-file-tab[data-file="long.csv"]')`, "the other tab to close");
+    await page.run(`document.querySelector(".pane-ask [data-answer=drop]").click()`);
+    await page.until(`!document.querySelector(".pane-ask")`, "the answer to be taken");
+    assert.deepStrictEqual(await names(), [...had.filter(n => n !== "app.js" && n !== "long.csv"), "styles.css"]);
+    // The conversation deleted takes the pane with it: an edit that is not saved is asked about first, as before another one is opened.
+    await page.run(`import("/pane/pane.js").then(p => p.openFile("app.js", { view: "code" })).then(() => document.querySelector("[data-name=edit]").click())`);
+    await page.until(`document.querySelector(".code-input")`, "the field");
+    await page.run(`(t => { t.value += "// mine"; t.dispatchEvent(new Event("input")); })(document.querySelector(".code-input"))`);
+    await page.run(`(cross => { cross.click(); cross.click(); })(document.querySelector(".chat.here .drop"))`);
+    await page.until(`document.querySelector(".pane-ask p")?.textContent === "Your changes to app.js are not saved."`, "the question before the conversation goes");
+    await page.run(`document.querySelector(".pane-ask [data-answer=stay]").click()`);
+    await sleep(300);
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".code-input")?.value.endsWith("// mine"), document.querySelectorAll(".chat.here").length]`), [true, 1]);
+    await page.run(`document.querySelector(".code-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await page.until(`document.querySelector(".pane-ask [data-answer=drop]")`, "the question of Cancel");
+    await page.run(`document.querySelector(".pane-ask [data-answer=drop]").click()`);
+    await page.until(`!document.querySelector(".code-input")`, "the edit dropped");
+    // A page that writes 3,000 lines to its console at once: the count comes to them all, and the bar is drawn a few times for it.
+    // Drawn for each line, one that warns in every frame of a game held the whole window.
+    fs.writeFileSync("site/loud.html", `<!doctype html><h1>Loud</h1><script>for (let i = 0; i < 3000; i++) console.warn("line " + i);</script>`);
+    await page.run(`(async () => { window.drawn = 0; new MutationObserver(all => { window.drawn += all.length; }).observe(document.querySelector(".pane-foot"), { childList: true, subtree: true }); await (await import("/pane/pane.js")).openFile("site/loud.html"); })()`);
+    await page.until(`/^Console 0 errors, 3,000 warnings$/.test(document.querySelector(".console-count")?.textContent)`, "all of its lines counted");
+    assert.ok(await page.run(`window.drawn`) < 1000, `the bar was drawn anew ${await page.run(`window.drawn`)} times`);
+    assert.strictEqual(await page.run(`document.querySelectorAll(".console-line").length`), 200);
+    // The page is taken away: what is in its place has loaded too.
+    fs.rmSync("site/loud.html");
+    await page.until(`document.querySelector(".console-count").textContent === "Console 0 errors" && document.querySelector(".pane-status").textContent === "Live"`, "what stands in for a page that is gone, loaded");
     await page.run(TAB("doc.pdf"));
     await page.until(`document.querySelector(".preview-pdf")`, "the PDF's frame");
     const pdfAt = await page.run(`[document.querySelector(".preview-pdf").src, document.querySelector(".preview-pdf").hasAttribute("sandbox")]`);
@@ -618,9 +712,11 @@ setTimeout(() => { location.href = to + "/frame?" + what; }, 1500);
             await page.run(`document.querySelector("[data-name=server-start]").click()`);
             await page.until(`document.querySelector(".preview-servers .ask .exact")?.textContent.includes("predev: node pre.js second")`, "the question with the package as it is now");
             await page.click("Start it");
+            await page.run(`document.querySelector(".box").focus()`); // the person goes on writing while it starts
             await page.until(`/^localhost:\\d+$/.test(document.querySelector(".pane-file-tab[aria-selected=true]")?.textContent ?? "") && document.querySelector(".pane-file-tab[aria-selected=true]").textContent !== "localhost:${devPort}" && document.querySelector(".pane-status").textContent === "Live"`, "the started server's page");
             const startedPort = +(await page.run(`document.querySelector(".pane-file-tab[aria-selected=true]").textContent.split(":")[1]`));
             assert.strictEqual(fs.readFileSync("site/pre-ran.txt", "utf8"), "second"); // what ran is what was shown
+            assert.strictEqual(await page.run(`document.activeElement.className`), "box"); // and its page, once it is there, leaves the focus where it is
             assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".preview-badge")].map(b => b.textContent), !!document.querySelector("[data-name=server-stop]"), document.querySelectorAll(".pane-file-tab").length]`), [["Started here", "Its own server"], true, 3]);
             assert.strictEqual(await (await fetch(`http://127.0.0.1:${startedPort}/`)).text(), "<h1>Started from the pane</h1>");
             await page.run(`document.querySelector("[data-name=server-stop]").click()`);

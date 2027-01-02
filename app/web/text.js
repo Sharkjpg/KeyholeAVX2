@@ -7,11 +7,12 @@
 const isFormula = s => /[\p{L}\d\\]/u.test(s) && (/\\[A-Za-z]|[\^_=]/.test(s) || !/\p{L}{3}/u.test(s));
 
 /** A line's inline marks: `code`, a formula (\(..\), \[..\], $..$ or $$..$$), **bold**, *italic*, [text](address) and a bare address.
- *  Gives strings and { t: "code" | "math" | "b" | "i" | "a", ... }. Only http and https addresses become links. A dollar begins a formula where no
- *  space follows it, and ends one where none stands before it and no digit behind it: "$5 and $10" are amounts. */
+ *  Gives strings and { t: "code" | "math" | "b" | "i" | "a", ... }. Only http and https addresses become links; the brackets of an address that close
+ *  again are its own (.../wiki/Keyhole_(disambiguation)). A dollar begins a formula where no space follows it, and ends one where none stands before it
+ *  and no digit behind it: "$5 and $10" are amounts. */
 export function inline(text) {
     const out = [], say = s => (typeof out.at(-1) === "string" ? (out[out.length - 1] += s) : out.push(s));
-    const marks = /(`+)([^]*?)\1|(\\\(|\\\[|\$\$|(?<![\\$\w])\$(?=[^\s$]))|\*\*(?=\S)([^]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*]*?[^\s*])\*(?!\w)|(?<![\w_])_(?=[^\s_])([^_]*?[^\s_])_(?!\w)|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>"')\]]+)|\\([\\`*_[\]#>~$-])/g;
+    const marks = /(`+)([^]*?)\1|(\\\(|\\\[|\$\$|(?<![\\$\w])\$(?=[^\s$]))|\*\*(?=\S)([^]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*]*?[^\s*])\*(?!\w)|(?<![\w_])_(?=[^\s_])([^_]*?[^\s_])_(?!\w)|\[([^\]\n]+)\]\(((?:\([^()\s]*\)|[^)\s])+)\)|(https?:\/\/(?:\([^\s<>"'()\]]*\)|[^\s<>"')\]])+)|\\([\\`*_[\]#>~$-])/g;
     let at = 0;
     for (let m; (m = marks.exec(text)); at = marks.lastIndex) {
         if (m.index > at) say(text.slice(at, m.index));
@@ -55,7 +56,9 @@ function displayed(lines, i, [, open, name]) {
     return i + body.length === lines.length && body.slice(1).every(l => l.trim()) ? [{ t: "math", written: lines.slice(i).join("\n"), open: true }, lines.length] : null;
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/, ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/, RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
+// A line that begins with three backticks and has more of them behind is no fence but code within its line (```npm test```).
+const FENCE = /^ {0,3}(`{3,}(?!.*`)|~{3,})\s*([\w+#.-]*)/, ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/, RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
+const COLUMNS = /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/; // the line under a table's head
 const cells = line => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(cell => inline(cell.trim().replaceAll("\\|", "|")));
 
 /** Markdown as blocks: { t: "p" | "h" | "code" | "math" | "ul" | "ol" | "quote" | "table" | "hr", ... }. A fence that has
@@ -75,7 +78,7 @@ export function parse(text) {
             i++;
             blocks.push({ t: "code", lang: fence[2].toLowerCase(), text: body.join("\n") });
         } else if (/^ {0,3}#{1,6}\s/.test(line)) {
-            const [, marks, words] = /^ *(#+)\s+(.*?)\s*#*$/.exec(line);
+            const [, marks, words] = /^ *(#+)\s+(.*?)\s*#*$/s.exec(line); // its words may hold Unicode's own line separators, which are no line's end here
             blocks.push({ t: "h", n: marks.length, inl: inline(words) });
             i++;
         } else if (RULE.test(line)) {
@@ -86,21 +89,27 @@ export function parse(text) {
             for (; i < lines.length && /^ {0,3}>/.test(lines[i]); i++) body.push(lines[i].replace(/^ {0,3}> ?/, ""));
             blocks.push({ t: "quote", blocks: parse(body.join("\n")) });
         } else if (item) {
-            // A list: its items begin at this indent with the same kind of mark; what is indented under an item is the item's.
+            // A list: its items begin at this indent with the same kind of mark; what is indented under an item is the item's, blank lines too
+            // while what comes behind them is: a program in a step has two of them between its functions.
             const ordered = /\d/.test(item[2]), list = { t: ordered ? "ol" : "ul", ...(ordered && { start: parseInt(item[2]) }), items: [] };
+            let next = i; // the first line from the `i`th on that is not blank
+            const under = () => {
+                for (next = Math.max(next, i); next < lines.length && !lines[next].trim();) next++;
+                return next < lines.length && lines[next].search(/\S/) > item[1].length;
+            };
             for (let m; i < lines.length && (m = ITEM.exec(lines[i])) && m[1].length === item[1].length && /\d/.test(m[2]) === ordered;) {
                 const body = [lines[i].slice(m[0].length)], inner = m[1].length + m[2].length + 1;
-                for (i++; i < lines.length && (/^\s*$/.test(lines[i]) ? /^ +\S/.test(lines[i + 1] ?? "") && lines[i + 1].search(/\S/) > item[1].length : lines[i].search(/\S/) > item[1].length); i++) body.push(lines[i].slice(Math.min(inner, lines[i].search(/\S|$/))));
+                for (i++; under(); i++) body.push(lines[i].slice(Math.min(inner, lines[i].search(/\S|$/))));
                 list.items.push(parse(body.join("\n")));
             }
             blocks.push(list);
-        } else if (line.includes("|") && /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/.test(lines[i + 1] ?? "")) {
+        } else if (line.includes("|") && COLUMNS.test(lines[i + 1] ?? "")) {
             const table = { t: "table", head: cells(line), rows: [] };
             for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) table.rows.push(cells(lines[i]));
             blocks.push(table);
         } else {
-            const body = [];
-            for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !(body.length && DISPLAY.test(lines[i])) && !/^ {0,3}(#{1,6}\s|>)/.test(lines[i]) && !RULE.test(lines[i]) && !(ITEM.test(lines[i]) && body.length && /^ {0,3}([-*+]|1[.)]) /.test(lines[i])); i++) body.push(lines[i].trim());
+            const body = [], table = () => body.length && [lines[i], lines[i + 1] ?? ""].every(l => l.includes("|")) && COLUMNS.test(lines[i + 1]); // one right behind a sentence
+            for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !table() && !(body.length && DISPLAY.test(lines[i])) && !/^ {0,3}(#{1,6}\s|>)/.test(lines[i]) && !RULE.test(lines[i]) && !(ITEM.test(lines[i]) && body.length && /^ {0,3}([-*+]|1[.)]) /.test(lines[i])); i++) body.push(lines[i].trim());
             blocks.push({ t: "p", inl: inline(body.join("\n")) });
         }
     }
@@ -186,7 +195,7 @@ const FAMILIES = {
     css: family("\\/\\*[^]*?(?:\\*\\/|$)", ['"', "'"], "@[\\w-]+|![a-z]+"),
 };
 const NAMES = { js: "js javascript jsx mjs cjs ts typescript tsx", py: "py python", rust: "rs rust", c: "c h cpp c++ cc cxx hpp java cs csharp c# go kotlin kt swift", sh: "sh bash shell zsh console terminal", ps: "ps1 powershell pwsh psm1", cmd: "cmd bat batch", json: "json jsonc", html: "html htm xml svg vue", css: "css scss less" };
-const FAMILY = Object.fromEntries(Object.entries(NAMES).flatMap(([name, langs]) => langs.split(" ").map(lang => [lang, FAMILIES[name]])));
+const FAMILY = { __proto__: null, ...Object.fromEntries(Object.entries(NAMES).flatMap(([name, langs]) => langs.split(" ").map(lang => [lang, FAMILIES[name]]))) }; // none of the names that every object has: the model writes the language
 
 /** Code as pieces to colour: [kind, text] with kind "c" (a comment), "s" (a string), "n" (a number, or a shell's flag), "k"
  *  (one of the language's words), in a shell "f" (a command) and "v" (a variable), or "" (the rest). `lang` is a fence's word or a file's ending; one that is not known gives
@@ -202,6 +211,10 @@ export function paint(code, lang) {
     if (at < code.length) out.push(["", code.slice(at)]);
     return out;
 }
+
+/** What a call gives as a file's content, an edit's text or a command, as text, as the tools take it (tools/files.mjs, `textOf`): a model that
+ *  writes a JSON file may give its content as the object itself. */
+export const textOf = value => (value !== null && typeof value === "object" ? JSON.stringify(value, null, 2) : String(value ?? ""));
 
 /** A call's arguments as far as they have been written: the text of a JSON object that may end anywhere, also
  *  inside a string or one of its escapes. Gives its members read so far: strings (the last one as far as it
@@ -236,7 +249,7 @@ export function partial(json) {
             out[name] = text;
             if (!whole) break;
         } else {
-            const plain = /^(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(json.slice(i, i + 40));
+            const plain = /^(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(json.slice(i, i + 40));
             if (!plain) break;
             out[name] = JSON.parse(plain[1]);
             i += plain[1].length;

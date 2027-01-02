@@ -30,9 +30,9 @@ function doing(t) {
     const left = t.left >= 5 ? `, about ${lasting(t.left)} left` : ""; // of a long prompt being read
     const asking = mine.find(item => item.state === "asking");
     if (asking) {
-        const { kind, key, session } = asking.ask;
-        return [kind === "choose" ? "Asks you to choose" : kind === "command" ? "Asks to run a command" : kind === "tool" ? `Asks to call ${asking.ask.tool}` : kind === "site" ? `Asks to ${asking.name === "Look" ? "look at" : "read"} ${key}`
-            : kind === "read" ? (session || asking.ask.path ? "Asks to read outside the folder" : `Asks to read ${base(key)}`) : session ? "Asks to change files in this folder" : `Asks to write ${base(key)}`, true];
+        const { kind, key, session, secret } = asking.ask; // `secret`: a file that holds secrets by its name, which is asked about in the folder too
+        return [kind === "choose" ? "Asks you to choose" : kind === "command" ? "Asks to run a command" : kind === "tool" ? `Asks to call ${asking.ask.tool}` : kind === "site" ? `Asks to ${asking.name === "Look" ? "look at" : asking.name === "Show" ? "show" : "read"} ${key}`
+            : kind === "read" ? (!secret && (session || asking.ask.path) ? "Asks to read outside the folder" : `Asks to read ${base(key)}`) : session ? "Asks to change files in this folder" : `Asks to write ${base(key)}`, true];
     }
     const room = mine.find(item => (item.kind === "compact" || item.kind === "shed") && item.state && item.state !== "done");
     if (room) return [room.state === "summarising" ? (t.reading >= 1000 ? `Reading ${number(t.reading)} tokens to summarise them${left}` : "Summarising the conversation") : t.reading ? `Reading ${number(t.reading)} tokens again${left}` : "Reading the conversation again"];

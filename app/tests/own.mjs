@@ -12,8 +12,11 @@ import os from "node:os";
 import path from "node:path";
 import { PICKS, shellEnv } from "../app.mjs";
 import { KEYHOLE } from "../common.mjs";
+import { advice } from "../engine/advice.mjs";
 import { inspect } from "../engine/inspect.mjs";
 import { nameOf, plan, served } from "../engine/modes.mjs";
+import { fitHere } from "../fit.mjs";
+import { entry, keeper } from "../models/own.mjs";
 import { MODELS } from "../models/catalog.mjs";
 import { start } from "../host/start.mjs";
 import { reader } from "../host/status.mjs";
@@ -58,6 +61,7 @@ try {
     const gone = put("Gone.gguf", "x");
     s.set({ own: [mine, { ...mine, id: "gone", name: "Gone", model: gone, ple: "", mtp: "default", mtpFile: "", vision: "" }] });
     fs.rmSync(gone);
+    if (process.platform !== "win32") assert.strictEqual(fs.statSync(s.file).mode & 0o777, 0o600); // it holds the network switch's key
     const again = store(s.file);
     assert.deepStrictEqual(again.get().own.map(p => p.id), ["fable", "gone"]);
     again.set({ own: [...again.get().own, { ...mine, id: "third", name: "Third" }] });
@@ -139,7 +143,24 @@ try {
     const late = await check({}, 500);
     delete process.env.FAKE_INSPECT_MS;
     assert.deepStrictEqual([late.ok, late.errors], [false, ["the engine's check took more than 0.5 s"]]);
-    assert.deepStrictEqual((await inspect([path.join(home, "no-engine.exe")], { model: fable, mtp: "off" })).errors, ["the engine's program was not found"]);
+    const absent = await inspect([path.join(home, "no-engine.exe")], { model: fable, mtp: "off" });
+    assert.deepStrictEqual(absent.errors, ["the engine's program was not found"]);
+    // Neither of these two is the engine's word of the file: it is not kept as that, and the next look asks again. (A file that is said not to start has no Start.)
+    const says = [late, absent, missing], kept = keeper({ list: () => [own], ask: async () => says.shift(), kept: path.join(home, "kept", "own-files.json"), release: "1" }), heard = [];
+    for (let i = 0; i < 4; i++) { await kept.look(); heard.push(kept.said(own)?.errors.length ?? null); }
+    assert.deepStrictEqual([heard, says.length], [[null, null, 1, 1], 0]);
+    // Its files changed while the engine still reads the ones before: the look asked for then comes after this one.
+    let chosen = { ...own, vision: "" };
+    const slowly = keeper({ list: () => [chosen], ask: async f => { await sleep(100); return { ...given2, vision: { file: f.vision } }; }, kept: path.join(home, "kept", "changed.json"), release: "1" }), looked = slowly.look();
+    await sleep(30);
+    chosen = { ...own, vision: eyes };
+    slowly.look();
+    await looked;
+    assert.strictEqual(slowly.said(chosen)?.vision.file, eyes);
+    // What it takes of a PC is reckoned at its family's longest context where the settings hold a longer one, which the list's files of that model take: the figures
+    // are of a start that can be made of it.
+    const at = ctx => { const { full, ram, drive } = fitHere(entry(own, given2), { ram: 31.1 * 2 ** 30, gpu: { bytes: 16 * 2 ** 30 } }, ctx); return [full, ram, drive]; };
+    assert.deepStrictEqual([at(524288), at(131072)[0]], [at(262144), 131072]);
     // This checkout's engine on the real files' headers, where they are on this PC (no GPU, no model loaded).
     const real = [path.join(KEYHOLE, "engine", "target", "release", "keyhole-engine.exe"), path.join(KEYHOLE, "models", "Qwen4-35B-A3B-UD-GGUF", "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
         path.join(KEYHOLE, "models", "Qwen4-35B-A3B-GGUF", "mtp-Qwen4-35B-A3B-Q4_0.gguf")];
@@ -182,7 +203,7 @@ try {
         // One added by the dialog: kept under its file's name, and once, though it lacks its n-gram table: the page says what.
         picked = fable;
         const word = "own:fable-q4-k-m";
-        assert.deepStrictEqual([await post("/api/app/own-add", {}), await add(fable), asked.at(-1)], [{ status: 200, word }, [200, word], [true, PICKS.model]]);
+        assert.deepStrictEqual(await Promise.all([post("/api/app/own-add", {}), add(fable)]).then(async two => [...two, await add(fable), asked.at(-1)]), [{ status: 200, word }, [200, word], [200, word], [true, PICKS.model]]); // from two pages at once too
         await until(() => file(word), "the file on the list");
         const first = file(word), { said, own: kept, ...shown } = first;
         assert.deepStrictEqual([shown.name, shown.family, shown.of, shown.like, shown.here, shown.path, shown.quant, shown.modes], ["Fable-Q4_K_M", "Qwen4-35B-A3B", "qwen4-35b", "qwen4-35b-iq4xs", true, fable, "experts IQ4_XS and Q4_K", [{ word, name: "Exact", more: false }]]);
@@ -233,6 +254,15 @@ try {
         assert.deepStrictEqual([lacks().without, lacks().drafts, starts()[1].env.KEYHOLE_RAM_GB], [[], true, undefined]);
         await post("/api/app/stop");
         await until(s => s.app.phase === "idle", "the second stop");
+        // One that ended for want of memory: what would help a model without experts, as for a file of the list. Before, the app told its owner to set the RAM or the VRAM for
+        // experts, which such a start does not have.
+        Object.assign(process.env, { FAKE_END_MS: "300", FAKE_END_SAYS: "Error: 9.1 GB of this model and its context lie in RAM, and the PC has no room for them" });
+        await post("/api/app/start", { mode: "own:muse-tune", context: 65536, folder: work });
+        await until(s => s.app.phase === "ended", "its end for want of RAM");
+        assert.match(state.app.advice, /^This PC did not give the engine the RAM for what the graphics card has no room for at a context of 65,536\. Choose a shorter context or a smaller file/);
+        for (const name of ["FAKE_END_MS", "FAKE_END_SAYS"]) delete process.env[name];
+        const small = advice("Not enough memory left", { pc: { ram: 32 * 2 ** 30, gpu: { bytes: 4 * 2 ** 30 } }, file: file("own:muse-tune"), context: 32768 }).says;
+        assert.match(small, /^The GPU ran out of memory: Muse-Tune at a context of 32,768 takes \d+ GB of VRAM more than this PC's card has\./); // by its name, not by its word
 
         // A folder that the person names is looked through for files that are not in the list too: those of a model that Keyhole runs are told, with the model's
         // name, and not those added already, parts of a file after its first, the files that go beside a model, or what is too small to be one.
@@ -242,11 +272,23 @@ try {
         fs.writeFileSync(path.join(downloaded, "small.gguf"), "muse");
         const seen = await post("/api/app/elsewhere", { folder: downloaded }), theirs = path.join(fs.realpathSync.native(downloaded), "Muse-RP-00001-of-00002.gguf");
         assert.deepStrictEqual([seen.ids, seen.others], [[], [{ file: theirs, name: "Muse-RP-00001-of-00002", family: "Muse-Glimmer-1.5-30B" }]]);
+        // So is the folder of Keyhole's own models, where a person may keep such a file too: none was said to be there.
+        sparse(models, { "mine/Muse-Here.gguf": 2e9 });
+        const at = fs.realpathSync.native(path.join(models, "mine", "Muse-Here.gguf")), f = fs.openSync(at, "r+");
+        fs.writeSync(f, "muse");
+        fs.closeSync(f);
+        assert.deepStrictEqual((await post("/api/app/elsewhere", { folder: models })).others, [{ file: at, name: "Muse-Here", family: "Muse-Glimmer-1.5-30B" }]);
 
         // What the engine said is kept beside the settings. Off the list, the one started last is not chosen any more, and its file stays.
         assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(home, "settings", "own-files.json"), "utf8"))), ["fable-q4-k-m", "muse-tune"]);
         const deleted = await post("/api/app/own-delete", { id: "muse-tune" });
         assert.deepStrictEqual([deleted.settings.own.map(o => o.id), deleted.settings.ownId, deleted.settings.mode === "own", (await post("/api/app/own-delete", { id: "muse-tune" })).status, fs.existsSync(muse)], [["fable-q4-k-m"], "", false, 400, true]);
+        // Another file of its name, added later, is another file: it has an id of its own, by which this PC's loads and measurements are kept. Before, it had the first one's
+        // load as its own, so its RAM was reckoned from that, and "last measured" was that one's.
+        const second = path.join(home, "another folder", "Muse-Tune.gguf");
+        fs.mkdirSync(path.dirname(second));
+        fs.writeFileSync(second, "muse");
+        assert.deepStrictEqual([await add(second), settings.get().own.at(-1).name, state.app.loads["own:muse-tune 65536"]?.vram], [[200, "own:muse-tune-2"], "Muse-Tune", 3589]);
         assert.ok(!alive(begun.pid), "the engine's process is gone");
     } finally {
         stop.abort();

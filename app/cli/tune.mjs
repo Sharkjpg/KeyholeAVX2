@@ -1,5 +1,5 @@
 // `keyhole-cli tune` (app/cli.mjs): what a tune is planned from, as a start is; the tune itself is app/tune/command.mjs.
-import { KEYHOLE, engineExe } from "../common.mjs";
+import { engineExe } from "../common.mjs";
 import { tuneCommand } from "../tune/command.mjs";
 import { choices, looked, planned, startFor } from "./plan.mjs";
 

@@ -11,6 +11,7 @@ import { fail } from "../common.mjs";
 import { forget } from "../tools/files.mjs";
 import { PICTURES } from "../tools/read.mjs";
 import { titled } from "./chats.mjs";
+import { dayOf } from "./folder.mjs";
 import { sent, skills, wanted } from "./skills.mjs";
 
 const NAMED = 20; // the files a note names at most
@@ -54,7 +55,13 @@ export function messages(h, { tell, chats, turns, changes }) {
             try { return [{ name: w.skill.name, text: sent(w.skill) }]; } catch { return []; }
         });
         const ended = h.jobs?.told(chat.id, true); // background jobs that ended since the model was last told (jobs.mjs)
-        turns.push("user", [...[...h.notes.map(note => note.text), ...(ended ? [ended] : [])].map(text => ({ type: "text", text })), ...pictures.map(source => ({ type: "image", source: { type: "base64", ...source } })),
+        // The system text names the day the conversation began on, for as long as it goes on, and a later day is told here: with
+        // another day in it, a chat opened again on the next one was read anew from its start, also where the engine had it kept
+        // ready on the drive, and in an app left open every new chat was told the day of the app's start. One from before its
+        // day was kept: the day it was last written.
+        const now = dayOf(), later = now !== (chat.today ?? (chat.day ??= chat.messages.length ? dayOf(chat.updated) : now));
+        chat.today = now;
+        turns.push("user", [...[...(later ? [`[The day has changed: today is ${now}.]`] : []), ...h.notes.map(note => note.text), ...(ended ? [ended] : [])].map(text => ({ type: "text", text })), ...pictures.map(source => ({ type: "image", source: { type: "base64", ...source } })),
             ...taken.map(s => ({ type: "text", text: s.text })), ...(words.trim() ? [{ type: "text", text: words }] : [])]);
         h.notes = [];
         chat.title ||= titled(words) || "A picture";
@@ -62,7 +69,7 @@ export function messages(h, { tell, chats, turns, changes }) {
         tell.add({ t: "user", text: words, at: Date.now(), ...(pictures.length && { pictures }) }); // `at`: when it was sent, in ms
         for (const s of taken) tell.add({ t: "note", kind: "skill", text: `The skill ${s.name} goes to the model with this message.` });
     }
-    const go = dropped => { turns.turn(dropped).catch(() => h.log("a turn ended with a failure of the host's own")); };
+    const go = dropped => { h.turn = turns.turn(dropped).catch(() => h.log("a turn ended with a failure of the host's own")); }; // `h.turn`: its end
 
     /** Takes the last message (`last`, where `lastSent` found it) and all that came after it out of the conversation, with
      *  what the model learnt there. The note of a summary made since stays, before the message: the summary does too. */

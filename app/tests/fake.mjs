@@ -63,6 +63,7 @@ export async function engine(at = 0, loads = null) {
             edge = { head, cut: whole - tokens, left: made ? made.to : held.left };
             seen.push(body);
             if (process.env.FAKE_EFFORTS) (await import("node:fs")).appendFileSync(process.env.FAKE_EFFORTS, `${body.output_config?.effort}\n`); // each request's effort, a line each
+            if (process.env.FAKE_TOOLS) (await import("node:fs")).appendFileSync(process.env.FAKE_TOOLS, JSON.stringify([body.tools.map(t => t.name).join(), body.system]) + "\n"); // and its tools and system text
             const asked = body.messages.at(-1).content.at(-1).text ?? "";
             const reply = asked.includes("replaced by your summary") ? api.summary : script.shift() ?? { blocks: [{ text: "(the script is over)" }] };
             if (reply.refuse) return res.writeHead(400).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: reply.refuse } }));
@@ -241,7 +242,7 @@ function tuneLine(t, covers) {
 // load to its standard output, answers on --port with a context of --ctx, and keeps the arguments and the
 // environment's KEYHOLE_ switches it was started with in the file FAKE_SEEN names, one JSON line a start, for the
 // check to read. FAKE_LOAD_MS: how long its load takes (300), or FAKE_LOAD_FILE: until that file is there; FAKE_END_MS: it ends by itself that long after it
-// answers, with an error line, as an engine that fails does; FAKE_DOOR: it answers from its start, while it loads too. FAKE_BREAK16: an engine on a card that does
+// answers, with an error line, as an engine that fails does (FAKE_END_SAYS: that line, else that the device was lost); FAKE_DOOR: it answers from its start, while it loads too. FAKE_BREAK16: an engine on a card that does
 // not bear Faster reading (app/engine/faster.mjs): with KEYHOLE_READ16=1 it is gone without a word as it loads ("load"), or in a panic as it reads its first prompt ("read"); "any": as it loads, without it too.
 if (process.argv[2] === "serve") {
     const args = process.argv.slice(3), flag = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
@@ -280,10 +281,21 @@ if (process.argv[2] === "serve") {
         console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
     }
     if (process.env.FAKE_DEMO) demo(api);
-    if (process.env.FAKE_END_MS) setTimeout(() => { console.log("Error: the device was lost"); process.exit(1); }, +process.env.FAKE_END_MS);
+    if (process.env.FAKE_END_MS) setTimeout(() => { console.log(process.env.FAKE_END_SAYS ?? "Error: the device was lost"); process.exit(1); }, +process.env.FAKE_END_MS);
     // A stop asked as the engine takes it (engine/src/gpu.rs, `stop`): the file KEYHOLE_STOP names appears.
     const { existsSync } = await import("node:fs"), stop = process.env.KEYHOLE_STOP;
-    if (stop) setInterval(() => { if (existsSync(stop)) { console.error("the engine stops as asked, in 0 ms: nothing of the GPU's was left waiting"); process.exit(0); } }, 50);
+    if (stop) setInterval(async () => {
+        if (!existsSync(stop)) return;
+        // FAKE_SAVES: the chat that its context holds, by its id, which it writes to the drive before it ends (engine/src/server/saved.rs), half a second later.
+        if (process.env.FAKE_SAVES && process.env.KEYHOLE_SAVED) {
+            const { mkdirSync, writeFileSync } = await import("node:fs"), at = `${process.env.KEYHOLE_SAVED}/${process.env.FAKE_SAVES}`;
+            await sleep(500);
+            mkdirSync(at, { recursive: true });
+            for (const name of ["rows", "index"]) writeFileSync(`${at}/${name}`, "the chat's words");
+        }
+        console.error("the engine stops as asked, in 0 ms: nothing of the GPU's was left waiting");
+        process.exit(0);
+    }, 50);
 }
 
 // Run as `inspect MODEL [--ple FILE] [--mtp default|FILE | --no-mtp] [--vision default|FILE] --json`, it stands in for the

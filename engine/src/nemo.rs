@@ -30,6 +30,7 @@ mod hand;
 pub mod head;
 pub mod ledger;
 pub mod lockstep;
+mod mend;
 mod moves;
 mod open;
 mod park;
@@ -148,6 +149,8 @@ pub struct Nemo {
     worked: Option<f64>,
     /// Experts stay where they are.
     pub still: bool,
+    /// Whether an expert that cannot be computed was held against the file and is the file's own (`mend.rs`).
+    unsound: bool,
 
     /// Positions the text has, and the copy of the state it ends in.
     pos: usize,

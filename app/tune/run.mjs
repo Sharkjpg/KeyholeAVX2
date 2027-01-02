@@ -4,6 +4,7 @@
 // runs; the tune ends once that part has stopped as an engine stops, and changes nothing.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { stopFile, watched } from "../engine/serve.mjs";
 
@@ -74,10 +75,6 @@ export function tuneRun({ program, args, env, cwd, folder, signal, heard = () =>
     });
 }
 
-/** The state words of a tune (the engine's `tune` of /health and inspect): which mean a tune could matter here, and the
- *  verdicts after which nothing more is offered. */
-export const OFFERED = ["none", "unverified"];
-
 /** A progress event as one short line: "searching: kernel 12 of 106", "deciding: tokens 6,612 of 14,070"; of a second
  *  judging "deciding once more: tokens ...", of a load for the shapes' bits alone "checking the bits: tokens ...". */
 export function progressWords(event) {
@@ -95,6 +92,8 @@ export const A_PATH = "[a path]";
 const PATHS = /(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\\/\s"'`<>|]+[\\/]|(?<![A-Za-z0-9_.~-])\/(?:home|Users|root|tmp|mnt|media|var\/folders|private\/var)(?=[\\/]|$|[\s"'`]))(?:[^\\/\n"'`<>|*?:;]*[\\/])*[^\s\\/"'`<>|*?:;,)]*/g;
 const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** This person's home folder and user name, which `scrub` takes out; no name where the system has none for the user, as in a container. */
+export const me = () => { let user = ""; try { user = os.userInfo().username; } catch {} return { home: os.homedir(), user }; };
 /** A text as a report may share it: each absolute path in it put as A_PATH, whatever folder it names (a note on a tune
  *  file that did not read names its folder; KEYHOLE_TUNE_FILE may name one anywhere), then the person's user name and
  *  their home folder's name wherever either is a whole name of a path (between separators), and nowhere else: "amd" as

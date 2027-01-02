@@ -49,7 +49,9 @@ export function listening(own) {
     async function name(pids) {
         const unknown = [...new Set(pids)].filter(pid => !names.has(pid));
         if (!unknown.length) return;
-        const script = `Get-CimInstance Win32_Process -Filter "${unknown.map(pid => `ProcessId=${pid}`).join(" OR ")}" | ForEach-Object { "$($_.ProcessId)\`t$($_.Name)\`t$($_.CommandLine)" }`;
+        // In UTF-8: PowerShell writes to a pipe in its console's code page, and the command line of a server in a folder with an é in its path did not
+        // name that folder any more, so the server was not known as the folder's own.
+        const script = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter "${unknown.map(pid => `ProcessId=${pid}`).join(" OR ")}" | ForEach-Object { "$($_.ProcessId)\`t$($_.Name)\`t$($_.CommandLine)" }`;
         for (const line of (await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script]) ?? "").split(/\r?\n/)) {
             const [pid, exe, ...cmd] = line.split("\t");
             if (/^\d+$/.test(pid)) names.set(+pid, { name: exe, cmd: cmd.join("\t").trim() });

@@ -108,7 +108,7 @@ export function drawComposer() {
     const claude = state.app?.claude?.open;
     claudeBar.hidden = !claude;
     claudeBar.textContent = claude ? "Claude Code is using the engine in its terminal. The chat waits until that terminal is closed." : "";
-    under.textContent = page.hint || (!s.ready ? "Send waits for the model." : state.busy ? "" : "Enter sends, Shift+Enter starts a new line."); // while a turn runs, the status line says that Esc stops it
+    under.textContent = page.hint || (page.gone ? "" : !s.ready ? "Send waits for the model." : state.busy ? "" : "Enter sends, Shift+Enter starts a new line."); // while a turn runs, the status line says that Esc stops it
 }
 redraw.composer = drawComposer;
 /** A starter's words put in the box, ready to send. */
@@ -116,18 +116,25 @@ redraw.write = words => { box.value = words; tall(); drawComposer(); box.focus()
 
 let sending = false; // a message on its way: a second Enter or click before the host has answered sends nothing more
 async function send() {
-    const state = page.state;
-    if (sending || !state.status.ready || state.busy || (!box.value.trim() && !pending.length)) return;
+    const state = page.state, text = box.value, images = [...pending];
+    if (sending || !state.status.ready || state.busy || (!text.trim() && !images.length)) return;
     sending = true;
-    const answer = await post("/api/send", { text: box.value, images: pending });
+    const answer = await post("/api/send", { text, images });
     sending = false;
     page.hint = answer.status === 200 ? "" : `Not sent: ${answer.error}.`;
-    if (answer.status === 200) { box.value = ""; pending.length = 0; added++; tall(); follow(); }
+    if (answer.status === 200) { // what was typed and added while it was on its way stays, for the next one
+        if (box.value.startsWith(text)) box.value = box.value.slice(text.length);
+        for (const picture of images) if (pending.includes(picture)) pending.splice(pending.indexOf(picture), 1);
+        added++;
+        tall();
+        follow();
+    }
     drawComposer();
 }
 
 /** A picture pasted, dropped or picked, made no larger than the model looks at anyway, as a PNG. */
 async function attach(files) {
+    page.hint = ""; // then why one of them was not added, also where another after it was
     for (const picture of [...files].filter(f => f.type.startsWith("image/"))) {
         if (!page.state.status.sees) { page.hint = "This model does not see pictures."; break; }
         if (pending.length === 8) { page.hint = "Eight pictures a message at most."; break; }
@@ -139,11 +146,14 @@ async function attach(files) {
         canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         pending.push({ media_type: "image/png", data: canvas.toDataURL("image/png").split(",")[1] });
         added++;
-        page.hint = "";
     }
     drawComposer();
 }
-box.addEventListener("paste", e => { if ([...e.clipboardData.files].some(f => f.type.startsWith("image/"))) { e.preventDefault(); attach(e.clipboardData.files); } });
+// A copy out of a spreadsheet brings its cells as text and a picture of them: the text goes in, as the browser puts it. (The text beside a copied file may be its path.)
+box.addEventListener("paste", e => {
+    const pictures = [...e.clipboardData.files].filter(f => f.type.startsWith("image/")), text = e.clipboardData.getData("text/plain").trim();
+    if (pictures.length && (!text || pictures.some(f => text.includes(f.name)))) { e.preventDefault(); attach(pictures); }
+});
 // Only files from outside the page are added: a drag that began in the page (a picture of the conversation, text)
 // is not one, and nothing is added while a picture is open whole (viewer.js). Text dropped into the message box goes
 // in as the browser puts it; whatever else is dropped is kept from the browser, which would open it in the window.

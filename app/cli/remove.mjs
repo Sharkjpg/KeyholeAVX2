@@ -59,12 +59,15 @@ export async function remove(name, given, { json = false, yes = false, answer = 
         const here = FILES.filter(f => bytesHere(folder, f) > 0).map(f => f.id);
         throw new Error(`${file.id} is not in ${folder}, so there is nothing to delete${here.length ? `: ${all(here)} ${here.length > 1 ? "are" : "is"} there` : ""}`);
     }
-    const { line } = await running(KEYHOLE);
-    if (line) throw new Error(`${says(line)} runs and may read ${file.id}: it can be deleted once that has ended${/: serve/.test(line) ? " (keyhole-cli stop, or the app's Engine page)" : ""}`);
-    for (const item of items) for (const s of item.shards) {
-        const pid = holder(`${path.join(where(folder, item), s.name)}.part`);
-        if (pid) throw new Error(`${s.name} is being downloaded${pid > 0 ? ` (process ${pid})` : ""}: stop that first`);
-    }
+    const unused = async () => {
+        const { line } = await running(KEYHOLE);
+        if (line) throw new Error(`${says(line)} runs and may read ${file.id}: it can be deleted once that has ended${/: serve/.test(line) ? " (keyhole-cli stop, or the app's Engine page)" : ""}`);
+        for (const item of items) for (const s of item.shards) {
+            const pid = holder(`${path.join(where(folder, item), s.name)}.part`);
+            if (pid) throw new Error(`${s.name} is being downloaded${pid > 0 ? ` (process ${pid})` : ""}: stop that first`);
+        }
+    };
+    await unused();
     if (!json) {
         const wide = Math.max(...files.map(f => f.name.length));
         say(`This deletes ${files.length === 1 ? "one file" : `${files.length} files`} in ${folder} and frees ${gb(freed)}:`);
@@ -74,6 +77,7 @@ export async function remove(name, given, { json = false, yes = false, answer = 
     if (!yes) {
         if (json || !(answer || (process.stdin.isTTY && process.stderr.isTTY))) throw new Error("nothing was deleted: this asks first, and there is no terminal to ask on; --yes deletes without the question");
         if (!/^y(es)?$/i.test(String(await (answer ?? ask)("Delete them? [y/N] ")).trim())) throw new Error("nothing was deleted");
+        await unused(); // an engine may have been started while the question stood
     }
     const d = downloads({ folder: () => folder, tell: () => {} });
     for (const item of items) d.remove(item.id);

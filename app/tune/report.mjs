@@ -5,11 +5,10 @@
 // kernels, and the bits' check with the shapes that gave others; and the engine's own lines of the start and the verdict, as JSON, for the release that
 // folds the reports in. No path and no name of the person's: every text that comes from the engine is scrubbed
 // (app/tune/run.mjs, `scrub`), the JSON lines string by string before they are written out.
-import os from "node:os";
 import { platformLine } from "../bench.mjs";
 import { issueForm } from "../web/issue.js";
 import { VERSION } from "../version.mjs";
-import { scrub, scrubbed } from "./run.mjs";
+import { me, scrub, scrubbed } from "./run.mjs";
 
 const MAKERS = { 0x1002: "AMD", 0x10de: "NVIDIA", 0x8086: "Intel" };
 const hex = n => `0x${Number(n ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
@@ -24,7 +23,7 @@ export const cardLine = c => `${c.name} (${MAKERS[c.vendor] ? `${MAKERS[c.vendor
  *  of the text that the link has no room for (app/web/issue.js): NemoChonk-Nano's packings have hundreds of shapes. */
 export function tuneReport({ start, verdict, done = null, file = null, how = "the app's \"Tune this card\"", seconds = null }) {
     const card = start?.card ?? { name: "a card", vendor: 0, device: 0, driver: "not read", subgroups: 0 };
-    const own = { home: os.homedir(), user: os.userInfo().username };
+    const own = me();
     const name = file?.id ?? start?.model ?? "a model", short = name.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ");
     const check = start?.mode === "check", v = verdict ?? {}, w = v.writes ?? {}, r = v.reads ?? {}, ran = (w.runs ?? 0) + (r.runs ?? 0) > 0;
     // `decided` (kept, or settled as no gain of 2%) is the engine's since its verdict by intervals; "–" where a line has none.

@@ -28,7 +28,11 @@ const safe = name => name.replace(/[^A-Za-z0-9_-]/g, "_"); // as Claude Code mak
 const listed = names => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 const STOP = new Set(["of", "to", "in", "on", "by", "as", "at", "or", "is", "it", "be", "an", "do", "if", "the", "and", "for", "with", "from", "that", "this", "into", "its", "are", "can", "all", "any", "tool", "tools"]);
-const split = text => String(text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1);
+/** The words of a text, in any script; of one written as createPullRequest or GitHub is, the whole and its parts. */
+const split = text => {
+    const whole = String(text ?? "").normalize(), parts = whole.replace(/(?<=[\p{Ll}\d])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/gu, " ");
+    return [...new Set(`${whole} ${parts}`.toLowerCase().split(/[^\p{L}\p{N}]+/u))].filter(w => w.length > 1);
+};
 const first = text => { const s = String(text ?? "").trim().split(/(?<=[.!?])\s+|\n/)[0]; return !s ? "(no description)" : s.length > 200 ? s.slice(0, 199) + "…" : s; };
 const like = (w, x) => w === x || (w.length >= 4 && x.length >= 4 && (w.startsWith(x) || x.startsWith(w))); // a word and its forms: string, strings
 /** The tools whose names and descriptions have the words of `query`, best first: a word in a name counts three times

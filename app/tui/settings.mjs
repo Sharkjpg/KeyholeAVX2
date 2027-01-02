@@ -13,13 +13,13 @@ export function settingsOf(app, word) {
 }
 /** The value a setting has while it is not set, where a number says it. */
 const auto = (app, item, id) => ({ ramGb: app.fits?.byFile?.[id]?.ram, vramGb: app.fits?.byFile?.[id]?.vram })[item.key] ?? (typeof item.default === "number" ? item.default : null);
-/** The value a step beside the one that is. */
+/** The value a step beside the one that is: a whole number of steps, as the app takes them, also where this PC's own figure lies between two (15.4 GB of VRAM, in steps of 0.5). */
 export function stepped(app, item, id, by) {
     const now = app.settings[item.key];
     if (item.kind === "bool") return !now;
     if (item.kind === "choice") { const all = item.choices.map(([v]) => v); return all[(all.indexOf(now) + by + all.length) % all.length]; }
-    const step = item.step ?? 1, from = now ?? auto(app, item, id) ?? item.min, to = Math.max(item.min, Math.min(item.max, from + by * step));
-    return Math.round(to / step) * step === to ? to : Number(to.toFixed(4));
+    const step = item.step ?? 1, from = now ?? auto(app, item, id) ?? item.min;
+    return Math.max(item.min, Math.min(item.max, Number((Math.round(from / step + by) * step).toFixed(4))));
 }
 const shown = (app, item, id) => {
     const now = app.settings[item.key];

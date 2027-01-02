@@ -309,7 +309,7 @@ Both ways give the same file; `--fetch` stops with an error if its file does not
 ### Poppler, for PDFs: `tools/poppler/`
 
 Claude Code's Read tool, and the app's chat, turn a PDF's pages into pictures with poppler's `pdftoppm`; `code.sh` puts
-poppler on Claude Code's PATH where it is there. The file is `Release-26.09.0-0.zip`, 43,709,956 bytes, from release
+poppler on Claude Code's PATH where it is there, and the app on its own. The file is `Release-26.09.0-0.zip`, 43,709,956 bytes, from release
 v26.09.0-0 of `github.com/oschwartz10612/poppler-windows`:
 
 ```

@@ -770,6 +770,16 @@ impl Server {
         Ok(Ended::Put(said))
     }
 
+    /// What the model computed since the engine's start may be wrong (`model::Broken`): no conversation parked in RAM is taken back, and no chat that the drive was given or asked for since.
+    pub(super) fn spoilt(&mut self) {
+        (self.live = None, self.parked.clear());
+        if let Some(shelf) = &mut self.shelf {
+            for folder in shelf.all.iter().filter(|k| k.used >= self.since).map(|k| shelf.folder(&k.id)).collect::<Vec<_>>() {
+                shelf.let_go(&folder);
+            }
+        }
+    }
+
     /// POST /keyhole/forget {"chat": ID}: a chat deleted by its client is no longer kept.
     pub(super) fn forget(&mut self, body: &[u8]) -> (u16, String) {
         let id = std::str::from_utf8(body).ok().and_then(|t| Json::parse(t).ok()).and_then(|j| j.get("chat").and_then(Json::str).map(str::to_string)).filter(|id| named(id));

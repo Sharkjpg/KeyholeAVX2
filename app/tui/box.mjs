@@ -5,7 +5,9 @@ const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 export function box() {
     let text = "", at = 0, back = -1, kept = "";
     const sent = [];
-    const before = () => { const g = [...graphemes.segment(text.slice(0, at))].at(-1); return g ? g.index : 0; }, after = () => at + ([...graphemes.segment(text.slice(at, at + 40))][0]?.segment.length ?? 0);
+    const before = () => { const from = Math.max(0, at - 40), g = [...graphemes.segment(text.slice(from, at))].at(-1); return g ? from + g.index : 0; }, after = () => at + ([...graphemes.segment(text.slice(at, at + 40))][0]?.segment.length ?? 0);
+    /** Where the word before the cursor begins, the spaces behind it passed over. */
+    const word = () => { let i = at; while (i && /\s/.test(text[i - 1])) i--; while (i && /\S/.test(text[i - 1])) i--; return i; };
     const put = words => { text = text.slice(0, at) + words + text.slice(at); at += words.length; };
     const set = words => { text = words; at = words.length; };
     return {
@@ -14,11 +16,11 @@ export function box() {
         /** A key it takes; false where it does nothing with it. */
         key(name) {
             if (name === "left") at = before(); else if (name === "right") at = after();
-            else if (name === "ctrl-left") at = text.slice(0, at).search(/\S+\s*$/) < 0 ? 0 : text.slice(0, at).search(/\S+\s*$/);
+            else if (name === "ctrl-left") at = word();
             else if (name === "ctrl-right") { const m = /^\s*\S+/.exec(text.slice(at)); at = m ? at + m[0].length : text.length; }
-            else if (name === "home") at = text.lastIndexOf("\n", at - 1) + 1; else if (name === "end") { const e = text.indexOf("\n", at); at = e < 0 ? text.length : e; }
+            else if (name === "home") at = at && text.lastIndexOf("\n", at - 1) + 1; else if (name === "end") { const e = text.indexOf("\n", at); at = e < 0 ? text.length : e; }
             else if (name === "back") { const b = before(); text = text.slice(0, b) + text.slice(at); at = b; } else if (name === "delete") text = text.slice(0, at) + text.slice(after());
-            else if (name === "ctrl-w") { const b = Math.max(0, text.slice(0, at).search(/\S+\s*$/)); text = text.slice(0, b) + text.slice(at); at = b; }
+            else if (name === "ctrl-w") { const b = word(); text = text.slice(0, b) + text.slice(at); at = b; }
             else if (name === "ctrl-u") { text = text.slice(at); at = 0; } else if (name === "ctrl-k") text = text.slice(0, at);
             else if (name === "newline") put("\n");
             else if (name === "ctrl-p" || name === "ctrl-n") {

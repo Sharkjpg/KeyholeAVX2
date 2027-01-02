@@ -41,13 +41,14 @@ redraw.focus = focusBox;
 // item. The bars and the screens are drawn again for every event but those of the conversation's items.
 const touched = new Map();
 function flush() {
-    change(() => { trim(); for (const [n, how] of touched) place(n, how); drawAgain(); });
-    touched.clear();
+    const now = [...touched];
+    touched.clear(); // first: with an item left in it no frame is asked for again, and nothing more would be drawn
+    change(() => { trim(); for (const [n, how] of now) place(n, how); drawAgain(); });
     live(); // a file the model writes, shown in the pane as it comes
     drawTop(); // the engine's word follows the conversation's items too: a question, a note on making room
 }
-/** An item to draw again at the next frame; `how` it changed: "grew" (its text), "end" (the line of its turn's end came) or
- *  "whole" (anything else), gathered until then (log.js, `place`). */
+/** An item to draw again at the next frame; `how` it changed: "grew" (its text), "job" (how its background job stands), "end" (the line of its
+ *  turn's end came) or "whole" (anything else), gathered until then (log.js, `place`). */
 const touch = (n, how) => {
     if (!touched.size) requestAnimationFrame(flush);
     touched.set(n, (touched.get(n) ?? new Set()).add(how));
@@ -66,7 +67,8 @@ function on(e) {
     else if (n !== undefined) {
         if (e.type === "patch" && e.patch.state) e.patch.state === "running" ? running.set(st.chat.items[n].id, Date.now()) : running.delete(st.chat.items[n].id); // a call's start, kept while it runs
         if (e.type === "again") forget(n);
-        touch(n, e.type === "delta" ? "grew" : e.type === "patch" && Object.keys(e.patch).join() === "end" ? "end" : "whole");
+        const only = e.type === "patch" ? Object.keys(e.patch).join() : "";
+        touch(n, e.type === "delta" ? "grew" : ["end", "job"].includes(only) ? only : "whole");
         if (asking) said.textContent = "The model asks for your permission.";
         return soon();
     } else if (e.type === "busy") {
@@ -121,7 +123,9 @@ window.keyholeClosing = async () => {
 const taken = e => { try { on(e); } catch (error) { console.error(error); } };
 if (page.token) listen("", page.token, taken).catch(() => {}).then(() => {
     page.gone = "The connection to Keyhole is gone: its host has ended. Close this window and open Keyhole again: its Start page then offers the log of what happened.";
+    // Nothing is known of the engine any more, and no screen of the app's could do anything: the chat comes back, where the line above is in view.
     Object.assign(page.state, { busy: false });
-    page.state.status.ready = false;
-    drawHead(); drawComposer(); drawTop(); drawSide(); drawLine();
+    Object.assign(page.state.status, { ready: false, ended: true, state: "No connection", now: "", speed: "" });
+    drawHead(); drawComposer(); drawLine(); redraw.blank();
+    redraw.go("");
 });

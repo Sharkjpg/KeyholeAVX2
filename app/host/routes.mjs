@@ -104,6 +104,7 @@ export function routes(h, { tell, chats, turns, changes, mcp }) {
                 Object.assign(h, { chat: fresh(h.root), used: 0, notes: [], tally: null }); // an undo's note was about the conversation that is gone
             }
             chats.remove(b.id);
+            h.jobs?.deleted(b.id); // its background commands end with it
             tell.emit(tell.snapshot());
             return {};
         },

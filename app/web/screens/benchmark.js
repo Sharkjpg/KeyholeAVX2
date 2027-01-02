@@ -12,6 +12,7 @@ import { tuneCard } from "./benchmark-tune.js";
 import { cards, details, kpis, one, stand, underWay, work } from "./benchmark-view.js";
 import { wide, workCard } from "./benchmark-work.js";
 import { chosenWord } from "./engine.js";
+import { turn } from "./parts.js";
 import { fileOf, running, tuning } from "./tune.js";
 
 /** The steps of what moves, in ms. */
@@ -126,6 +127,7 @@ export function drawBenchmark(root) {
         root.dataset.screen = "benchmark";
         [seen, said] = [told, null];
         tune.back();
+        turn(root);
         whenFree(root, () => { fill(root, column); root.scrollTop = 0; drew(root); });
     }
     draw();

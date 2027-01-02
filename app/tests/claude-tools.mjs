@@ -15,6 +15,10 @@ const t = text("<html><head><title>T &amp; U</title><style>p{}</style></head><bo
     + "<script>bad()</script><ul><li>one</li></ul><pre>  if x:\n    y &amp; z</pre><table><tr><td>1</td> <td>2</td></tr></table></main><footer>foot</footer></body></html>");
 assert(!/menu|bad|foot|p\{\}/.test(t), t);
 for (const want of ["# T & U\n", "# Head\n", "a b\nc <x>", "- one", "  if x:\n    y & z\n1 | 2"]) assert(t.includes(want), JSON.stringify([want, t]));
+// A form is left out, but where it holds most of the page: ASP.NET puts all of a page into one, and the title alone was left of it.
+const formed = (before, inside) => text(`<html><head><title>Hours</title></head><body>${before}<form action="x"><script>bad()</script><nav>menu</nav>${inside}</form></body></html>`);
+assert.deepStrictEqual([formed("", "<h1>Open</h1><p>Monday to Friday, 9 to 17.</p>"), formed("<h1>Open</h1><p>Monday to Friday, 9 to 17.</p>", "Search <input><button>Go</button>")],
+    Array(2).fill("# Hours\n\n# Open\nMonday to Friday, 9 to 17."));
 assert.deepStrictEqual(results('<div class="result web-result"><div class="links_main result__body"><h2 class="result__title"><a rel="nofollow" class="result__a" '
     + 'href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&amp;rut=x">An <b>example</b></a></h2><a class="result__snippet" href="x">Some <b>text</b>\n here</a></div></div>'
     + '<div class="result result--ad"><div class="result__body"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fy.js%3Fad">Ad</a></div></div>'),
@@ -30,7 +34,7 @@ const site = http.createServer((q, r) => {
 });
 await new Promise(done => site.listen(0, "127.0.0.1", done));
 const really = globalThis.fetch, names = lookupWith(async name => [{ address: name === "inner.test" ? "192.168.1.7" : "93.184.216.34", family: 4 }]);
-globalThis.fetch = (url, options) => really(String(url).replace(/^http:\/\/[a-z]+\.test\//, `http://127.0.0.1:${site.address().port}/`), options);
+globalThis.fetch = (url, options) => really(String(url).replace(/^http:\/\/[a-z0-9.]+\.test\//, `http://127.0.0.1:${site.address().port}/`), options);
 try {
     assert.strictEqual((await get("http://outer.test/to-page")).body, "the page"); // within the site
     assert.strictEqual((await get("http://outer.test/to-other")).body, "the page"); // to another public site: followed, unless `hop` refuses
@@ -38,6 +42,8 @@ try {
     await assert.rejects(get("http://outer.test/to-inner"), /local addresses are not fetched/); // a redirect to a name that resolves to a private one
     await assert.rejects(get("http://inner.test/page"), /local addresses are not fetched/); // such a name itself
     await assert.rejects(get("http://100.64.0.1/"), /local addresses are not fetched/); // an address the old pattern let through
+    for (const url of ["http://app.localhost/", "http://LOCALHOST./", "http://0x7f.1/", "http://2130706433/", "http://10.1.2.3/", "http://0.0.0.0/"]) await assert.rejects(get(url), /local addresses are not fetched/, url);
+    for (const url of ["http://10.outer.test/page", "http://localhost.outer.test/page", "http://0.3.test/page"]) assert.strictEqual((await get(url)).body, "the page", url); // names that only begin as such an address does
     await assert.rejects(get("http://outer.test/loop"), /too many redirects/);
     const within = to => { if (new URL(to).hostname !== "outer.test") throw new Error("another site: " + to); };
     assert.strictEqual((await get("http://outer.test/to-page", within)).body, "the page");

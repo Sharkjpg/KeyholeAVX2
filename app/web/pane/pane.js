@@ -7,7 +7,7 @@
 // conversation changes is read again, one the model is writing is shown as it comes, a page is loaded again when a file of
 // the folder changes, and a file the model shows (its tool Show) opens here. Nothing here takes the focus by itself: only
 // the person's own click or key moves it into the pane.
-import { partial } from "../text.js";
+import { partial, textOf } from "../text.js";
 import { el, fill, sign } from "../ui/dom.js";
 import { page, post, redraw } from "../ui/page.js";
 import { checkEdit, drawCode, editing, growCode, leaveCode } from "./code.js";
@@ -75,18 +75,22 @@ const viewFor = rel => {
     return f && !f.undone && (f.what === "Edit" || f.by === "you") ? "changes" : "code";
 };
 
+/** What a tab has read of its file and of its changes, in short: a text by its sum, a change by its id and how it stands. */
+const read = tab => JSON.stringify([tab.file && { ...tab.file, text: undefined }, tab.history && [tab.history.error, tab.history.changes.map(c => [c.id, c.undone, c.can])]]);
 /** Reads the file's text (for Code, and for a preview the pane draws itself), or its changes, for the view it is shown in
- *  (both where `all`). */
+ *  (both where `all`). Gives whether it is another than the tab had: a view of the same text drawn again loses what the
+ *  person has selected in it, and takes a second where the file is long. */
 async function load(tab, all = false) {
     tab.sig = signature(tab);
-    if (tab.snippet || tab.server) return; // a reply's code block: its text came with it, and it has no changes; a server's page has neither
-    const jobs = [];
+    if (tab.snippet || tab.server) return false; // a reply's code block: its text came with it, and it has no changes; a server's page has neither
+    const jobs = [], was = read(tab);
     if (all || tab.view === "code" || (tab.view === "preview" && previewOf(tab.path) !== "page")) jobs.push(post("/api/file", { path: tab.path }).then(f => {
         const fresh = f.status === 200 ? f : { error: f.error };
         if (tab.edit) checkEdit(tab, fresh, ctx); else tab.file = fresh;
     }));
     if (all || tab.view === "changes") jobs.push(post("/api/changes", { path: tab.path }).then(h => { tab.history = h.status === 200 ? h : { changes: [], error: h.error }; }));
     await Promise.all(jobs);
+    return read(tab) !== was;
 }
 
 /** The files' tabs. The one shown is in the order of the Tab key; the arrow keys go to the others. */
@@ -143,12 +147,14 @@ function draw() {
     marks();
 }
 
+// Before an edit is left the person is asked, and may close other tabs while the question waits: a tab is then looked up
+// again, by itself or by its key, and never taken by the number it had.
 /** Shows the file of tab `i`, after the person has left an edit of another (saved or dropped). */
 async function show(i, focus) {
     if (i === at) { if (focus) files.querySelector("[aria-selected=true]")?.focus(); return; }
-    if (!(await leave())) return;
-    at = i;
-    const tab = active();
+    const tab = tabs[i];
+    if (!(await leave()) || !tabs.includes(tab)) return;
+    at = tabs.indexOf(tab);
     tab.dot = false;
     draw();
     if (focus) files.querySelector("[aria-selected=true]")?.focus();
@@ -172,9 +178,9 @@ const leave = () => leaveCode(active(), parts, ctx);
 export async function openFile(rel, { view, change, focus = true } = {}) {
     if (!rel) return;
     if (view === "preview" && !previewOf(rel)) view = "code";
-    const key = keyOf(rel);
-    let i = tabs.findIndex(t => t.key === key);
-    if (i !== at && !(await leave())) return;
+    const key = keyOf(rel), its = () => tabs.findIndex(t => t.key === key);
+    if (its() !== at && !(await leave())) return;
+    let i = its();
     if (i < 0) { tabs.push({ path: rel, key, view: view ?? viewFor(rel) }); i = tabs.length - 1; }
     return bring(i, { view, change, focus });
 }
@@ -184,9 +190,9 @@ export async function openFile(rel, { view, change, focus = true } = {}) {
  *  is the same tab. */
 let replies = 0;
 export async function openSnippet(text, kind) {
-    const id = `${kind}\n${text}`;
-    let i = tabs.findIndex(t => t.snippet?.id === id);
-    if (i !== at && !(await leave())) return;
+    const id = `${kind}\n${text}`, its = () => tabs.findIndex(t => t.snippet?.id === id);
+    if (its() !== at && !(await leave())) return;
+    let i = its();
     if (i < 0) {
         let url = "";
         if (kind !== "md") {
@@ -225,8 +231,9 @@ function again(tab, facts, paged) {
 export async function openServer(server, { focus = true } = {}) {
     const facts = serverFacts(server);
     if (!facts) return;
-    let i = tabs.findIndex(t => t.key === `server:${facts.port}`);
-    if (i !== at && !(await leave())) return;
+    const its = () => tabs.findIndex(t => t.key === `server:${facts.port}`);
+    if (its() !== at && !(await leave())) return;
+    let i = its();
     if (i < 0) { tabs.push(serverTab(facts)); i = tabs.length - 1; }
     else again(tabs[i], facts, server.path !== undefined);
     return bring(i, { view: "preview", focus });
@@ -235,22 +242,23 @@ export async function openServer(server, { focus = true } = {}) {
 /** Shows tab `i` in `view`, with the change `change` chosen; `focus`: on its tab. */
 async function bring(i, { view, change, focus }) {
     const tab = tabs[i];
-    if (view && view !== tab.view) { if (i === at && !(await leave())) return; tab.view = view; }
+    if (view && view !== tab.view) { if (i === at && (!(await leave()) || !tabs.includes(tab))) return; tab.view = view; }
     if (change) tab.change = change;
     if (!open) opener = document.activeElement;
-    [at, open, tab.dot] = [i, true, false];
+    [at, open, tab.dot] = [tabs.indexOf(tab), true, false];
     layout();
     live();
     draw();
     if (focus) files.querySelector("[aria-selected=true]")?.focus({ preventScroll: true });
-    await load(tab, true);
-    if (active() === tab) { drawViews(); drawView(); }
+    if (await load(tab, true) && active() === tab) { drawViews(); drawView(); }
 }
 
 /** Closes one file's tab; the last one closes the pane. */
 async function closeTab(i) {
-    if (i === at && !(await leave())) return;
+    const gone = tabs[i];
+    if (i === at && (!(await leave()) || !tabs.includes(gone))) return;
     if (tabs.length === 1) return close(true);
+    i = tabs.indexOf(gone);
     tabs.splice(i, 1);
     at = i < at ? at - 1 : Math.min(at, tabs.length - 1);
     draw();
@@ -352,7 +360,7 @@ export function live() {
     let shift = false;
     for (const tab of tabs) {
         const was = !!tab.live;
-        tab.live = key && tab.key === key ? { content: String(a.content ?? ""), append: a.mode === "append", state: item.state } : null;
+        tab.live = key && tab.key === key ? { content: textOf(a.content), append: a.mode === "append", state: item.state } : null;
         if (was !== !!tab.live) shift = true;
         if (tab.live && !was) tab.follow = true;
         if (!tab.live && was && tab === active()) load(tab, true).then(() => active() === tab && !tab.live && (drawViews(), drawView())); // written: the file as it is now
@@ -377,7 +385,7 @@ export function heard(e) {
     if (e.type === "files") refresh();
     else if (e.type === "changed") changedFiles(e.changed ?? {});
     else if (e.type === "network") { const tab = active(); if (tab?.view === "preview" && tab.pv && !tab.server) reload(tab, []); } // the page again, with its network as it is now
-    else if (e.type === "patch" && ["done", "error"].includes(e.patch?.state)) { const tab = active(); if (tab && tab.view === "code" && !tab.live) load(tab).then(() => active() === tab && !tab.edit && drawView()); }
+    else if (e.type === "patch" && ["done", "error"].includes(e.patch?.state)) { const tab = active(); if (tab && tab.view === "code" && !tab.live) load(tab).then(other => other && active() === tab && !tab.edit && drawView()); }
     else if (e.type === "busy") { const undo = foot.querySelector("[data-name=undo-change]"); if (undo) undo.disabled = st.busy; }
 }
 /** Every open file whose changes moved: read again where it is shown, marked where it is not. */
@@ -405,7 +413,7 @@ function changedFiles({ files: names = [], many = false }) {
         if (tab.view === "preview" && previewOf(tab.path) === "page") reload(tab, names);
         else if (among(tab) && !tab.live) {
             tab.version = (tab.version ?? 0) + 1; // a picture is fetched anew
-            load(tab).then(() => active() === tab && !tab.edit && drawView());
+            load(tab).then(other => (other || tab.view === "preview") && active() === tab && !tab.edit && drawView());
         }
     }
     if (marked) drawFiles();

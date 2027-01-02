@@ -25,8 +25,8 @@ const spans = nodes => nodes.map(n => (typeof n === "string" ? n : n.t === "code
     : el(n.t === "b" ? "strong" : "em", {}, spans(n.inl))));
 // Copy: the block's code as it is now (a block still being written has grown since it was drawn).
 const copy = () => copyButton({ label: "Copy the code", words: true, text: button => button.closest(".code").querySelector("code").textContent });
-/** The kind of preview a code block's language has: a page, a picture, Markdown; none for the others. */
-const PREVIEWS = { html: "html", htm: "html", xhtml: "html", svg: "svg", markdown: "md", md: "md" };
+/** The kind of preview a code block's language has: a page, a picture, Markdown; none for the others (nor for a name that every object has). */
+const PREVIEWS = { __proto__: null, html: "html", htm: "html", xhtml: "html", svg: "svg", markdown: "md", md: "md" };
 // The block's code as it is now (a block still being written has grown since it was drawn), beside the chat.
 const preview = kind => el("button", { class: "copy preview-block", type: "button", "aria-label": `Preview this ${kind === "md" ? "Markdown" : kind.toUpperCase()} beside the chat`, title: "Beside the chat, as it is",
     onclick: e => redraw.snippet?.(e.target.closest(".code").querySelector("code").textContent, kind) }, "Preview");

@@ -130,8 +130,13 @@ pub fn show(app: &AppHandle, address: Url) -> bool {
 
 /// Whether the window may go to `url`: the host's page, the blank page it starts on, and a picture the page saves (a
 /// data: or blob: address, which WebView2 downloads). Any other http or https address opens in the default browser.
+///
+/// Linux: WebKitGTK asks this of every frame's address, WebView2 of the page's alone. The preview beside the chat is a frame
+/// of a server on this PC (the host's own at another port, or a project's): refused, it stayed blank and its page opened in
+/// the default browser, outside its sandbox. No link of the page's leads the window itself there: each opens a new window.
 fn stays(url: &Url) -> bool {
-    if matches!(url.scheme(), "data" | "blob") || url.as_str() == "about:blank" || HOST.get().is_some_and(|host| host.origin() == url.origin()) {
+    let framed = cfg!(target_os = "linux") && url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if framed || matches!(url.scheme(), "data" | "blob") || url.as_str() == "about:blank" || HOST.get().is_some_and(|host| host.origin() == url.origin()) {
         return true;
     }
     outside(url);
