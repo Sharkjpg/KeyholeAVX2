@@ -7,12 +7,12 @@ What ran on other cards and PCs, on Linux, and on a processor without AVX-512. T
 Where a section further down says otherwise, this list is the later word. What was replaced or did not pay is in the [history](archive/cards-history.md).
 
 - The RX 9000 cards' threads hold a matrix's numbers in another order than the RX 7000's. Faster reading (`KEYHOLE_READ16=1`) takes the order the card has, and reads exactly where it knows neither ([the orders, by chip](#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
-- Muse Glimmer's replies in 16 bits have kernels for the RX 9000's order as well, right in an emulator and run on no such card yet ([there](#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)).
+- Muse Glimmer's replies in 16 bits have kernels for the RX 9000's order as well, right in an emulator ([there](#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)) and on an RX 9070 XT under Linux, where they write 46 to 68% faster than exactly ([there](#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01)).
 - RDNA4 (RX 9000) under Windows: AMD's drivers up to 32.0.32029.2010 (Adrenalin 26.11.2) give some of a kernel's own arrays and vectors places in other threads' memory, so the engine probes for that at the load and writes the loops that fill them out ([what the driver does](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29)). 32.0.32031.5009 (26.12.1) does not. The card reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
 - The RX 7600, the Radeon 740M to 890M and the RX 5000 and RX 6000 cards have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
 - RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
 - NemoChonk-Nano on cards that are not here: no kernel of its three measured files runs out of registers on the smaller chips, none needs what an RX 9070 XT's driver computes wrong, and as on cards of 8, 10 and 12 GB its 2- and 3-bit files load at 131,072 positions ([there](#nemochonk-nano-on-cards-that-are-not-here-2026-12-26)). Not run on such a card.
-- Muse Glimmer on cards that are not here: its kernels gave the RX 7900 GRE's bits as two of AMD's drivers build them for an RX 9070, in an emulator, and none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([there](glimmer.md#on-radeon-cards-that-are-not-here)). Not run on such a card.
+- Muse Glimmer on cards that are not here: its kernels gave the RX 7900 GRE's bits as two of AMD's drivers build them for an RX 9070, in an emulator, and none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([there](glimmer.md#on-radeon-cards-that-are-not-here)). An RX 9070 XT under Linux has given the exact gates' hashes since ([there](#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01)).
 - On Linux NemoChonk-Nano's load read the card's budget before Mesa's driver counted the memory of the load's own trial as free, and left over half of the card empty. It waits for that now, some 0.2 s: 5,383 experts in VRAM for 1,022, and 177.1 tok/s written for 82.5 ([there](#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27)).
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
@@ -834,6 +834,66 @@ For 128 weights of a row and 16 positions a thread of IQ3_XXS's product has 76 v
 On the RX 7000 cards nothing changed: their kernels have the same instructions in the same order as before, all 176 that the two files' written runs have of these, and replies the same bits (`30fdce1181f59f48`).
 
 **Not checked:** the speed, above all whether it is faster there than exact replies; the kernels one after another in a whole reply; Linux's driver. An engine that ends by itself before it has written a reply so is started again without it by the app.
+
+## Muse Glimmer and the newer 16-bit reads on an RX 9070 XT under Linux (2027-01-01)
+
+**Status:** measured on release 0.1.36 (db83894f), built from source, on the second PC of this page: RX 9070 XT 16 GB, Ryzen 9 5900X, 31 GB of DDR4, CachyOS (kernel 7.3.9-1), Mesa 26.3.2 (RADV). The desktop's programs held 3.8 to 4.0 GB of VRAM throughout,
+so IQ3_XXS with its draft model had 1 or 2 of its 52 blocks in RAM at a context of 32,768; IQ2_XS had none. No run reset the GPU. Names as in [glimmer.md](glimmer.md#the-names-and-the-texts).
+
+**The same bits.** The gate's 200 tokens print `cc5280acedfc20c4` and the picture's rows `ffb973fbaafbda69`, the reference PC's hashes, through Mesa's compiler. In 16 bits 40 tokens have one hash with 1 and with 15 guesses, `9887688c3c15b156`, with two blocks in RAM; it is not the RX 7900 GRE's `30fdce1181f59f48`.
+A text of 16,383 positions (713 MB) was parked in 333 ms and back in 148, with one hash before and behind.
+
+**Replies, exact against 16 bits.** 3,000 tokens behind the code prompt, `KEYHOLE_WRITE16=0|1 $E run $MODEL $F/glimmer-code-prompt.bin --tokens 3000 --ctx N --head $DRAFT --temperature 1 --seed 1`, in the order exact, 16, 16, exact; tokens a second:
+
+| File, context | Blocks in RAM | Exact | 16 bits | |
+|---|---:|---:|---:|---:|
+| IQ3_XXS, 8,192 | 0 | 153.5, 152.8 | **257.4, 257.1** | +68% |
+| IQ2_XS, 32,768 | 0 | 226.3, 226.1 | **330.9, 331.5** | +46% |
+| IQ3_XXS, 32,768 | 2 exact, 1 in 16 bits | 83.0, 80.9 | 162.4, 162.1 | not like for like |
+
+Each way wrote one text in all of its runs, IQ3_XXS at both contexts, and IQ2_XS the same text exactly and in 16 bits. Tokens a pass: 5.0 and 6.71 with IQ3_XXS, 6.74 and 7.98 with IQ2_XS.
+
+**A run by its length**, by the card's clock behind 1,400 tokens, in ms (`KEYHOLE_WRITE16=0|1 $E passes $MODEL $F/glimmer-long-16k.bin --head $DRAFT --at 1400 --ways 1,2,4,8,12,16,32 --times 6`), all blocks in VRAM:
+
+| | 1 | 2 | 4 | 8 | 12 | 16 | 32 | a guess |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| IQ3_XXS, exact | 19.49 | 19.93 | 20.75 | 24.07 | 32.37 | 42.84 | 120.90 | 5.18 |
+| IQ3_XXS, 16 bits | 19.52 | 19.69 | 19.84 | 20.23 | 20.51 | 20.90 | 26.06 | 4.58 |
+| IQ2_XS, exact | 16.87 | 17.30 | 18.14 | 21.87 | 28.83 | 35.51 | 89.85 | 4.81 |
+| IQ2_XS, 16 bits | 17.96 | 18.14 | 18.20 | 18.26 | 18.61 | 18.90 | 25.85 | 4.38 |
+
+With IQ3_XXS a run of one takes as long either way here, where the RX 7900 GRE takes 1.6 ms more in 16 bits. Behind 60,000 positions IQ2_XS takes 20.11 ms for 1 and 21.94 for 16 (`--deep 60000 --ctx 65536 --ways 1,16 --times 4`).
+
+**Prompts.** `$E run $MODEL PROMPT --tokens 2 --head $DRAFT --ctx 32768`: exact, with `KEYHOLE_READ16=1 KEYHOLE_READ16_UNITS=0` (one byte) and with `KEYHOLE_READ16=1`; tokens a second, a run each:
+
+| File | Tokens read | Exact | One byte | 16 bits |
+|---|---:|---:|---:|---:|
+| IQ2_XS, all in VRAM | 16,384 | 340 | 1,168 | **1,658** |
+| | 1,200 | 352 | 1,201 | **1,572** |
+| IQ3_XXS, 1 or 2 blocks in RAM | 16,384 | 221 | 1,157 | **1,607** |
+| | 1,200 | 226 | 1,170 | **1,451** |
+
+One byte is 3.4 times exact here, for 1.4 times on the RX 7900 GRE. Why was not looked into.
+
+**How far off it is** (`KEYHOLE_READ16=1 $E close ...`, IQ3_XXS, a context of 32,768): a reply of 200 tokens behind 16,384 read in 16 bits has the exact read's likeliest token at 200 of 200, KL 5.27e-6 on average and 9.94e-5 at most. The last 2,048 tokens of `glimmer-long-16k.bin`, read and computed in 16 bits (`--own 2048 --writes --head $DRAFT`):
+2,046 of 2,048, KL 2.60e-6 on average and 1.17e-3 at most, the text's own tokens 0.00003 +- 0.00005 nats cheaper. The second needed a change to run: 0.1.36 never frees a Muse Glimmer model, so the command's second load found 0.3 GB and ended. It was freed by hand for this (`ManuallyDrop::drop(&mut model.exec)` before the second load).
+
+**NemoChonk-Nano's reads with inputs by tiles** (IQ3_XXS, `KEYHOLE_SPARE_GB=0.6 KEYHOLE_READ16=0|1 $E run $MN3 $F/nemo-warm-1200.bin $F/nemo-long-16k.bin --tokens 2 --ctx 32768 --ram-gb 9 --head $HN`, MN3 and HN the file and its head): 16,384 tokens at 1,056.5 and 1,051.8 tok/s exactly and at **2,352.5 and 2,354.6** in 16 bits, 2.2 times, in the order exact, 16, 16, exact, with the same 2 tokens behind them.
+Only 9 GB of experts lay in RAM, less than the app takes, and a third of the picks came from the drive both ways, so these are no speeds of the app's.
+By the app's Measure, with its own 20 GB of experts in RAM and Faster reading on, it writes at **117.3 tok/s** (2.28 tokens a pass) and reads the code prompt at **780.3**, the pieces of 300 at **369.7** and 16,384 tokens at **3,212.1**. Other programs held 4.0 GB of VRAM, so 3,769 experts lay there for the reference PC's 4,864.
+The processor computes 25.2% of the picks of a written token from RAM, which takes 5.2 of its 7.7 ms; the card takes 2.0, and the drive gives 0.3% of the picks. The load left the PC 1.2 GB of free RAM. Measured once, without a tune.
+Exactly, the gate of prompts read again (`again ... --ways 90,300,1100,2500 --times 2 --vram-gb 7`, here with `--ram-gb 9`) prints the reference PC's `3a86b0484ba4c9e9`. With `KEYHOLE_READ16=1` the 90 tokens, read exactly, keep their bits, and those of 300, 1,100 and 2,500 have other bits the second time. The gate is not meant for that switch; whether that is only an expert computed on the CPU one time and in 16 bits on the card the other was not looked into.
+
+**Qwen4-35B-A3B's UD-IQ4_XS** with Faster reading, by the app's Measure: writes at 248.9 tok/s, reads the code prompt at 1,276.6, the pieces of 300 at 1,458.2 and 16,384 tokens at 2,603.0, with 4,833 experts in VRAM beside 4.0 GB of other programs.
+
+**The unit tests**: of the library's 908, 7 are marked `#[ignore]`; 899 of the other 901 pass, and the 16 of `main.rs`. Two fail on this PC every time:
+
+- `slabs::tests::one_weight_at_a_time`: 675 of 16,384 words of `fix 512` differ, all 675 in the sign of a zero alone. It is the way for cards without an instruction for four bytes, which this card does not take by itself.
+- `nemo::commands::tests::a_long_run_in_steps`: `lockstep` asks for equal `Sizes`, and the card's have `aside` and `zeros` false where the twin's have them true. It ends before it computes anything, and says that the card holds 12 experts and the twin 12.
+
+In one process the run does not end. The servers of the tests never end either and go past the 1,024 files that a program on Linux may have open, so some tests fail and others wait for good. Each `Gpu` opened on Linux also leaves its "vram held" thread, which reads every program's fdinfo once a second: 726 of them were counted. So the tests that failed or did not finish in one process were run in a process each.
+
+**Not checked:** Windows; a desktop that leaves IQ3_XXS all of its room at 32,768; NemoChonk-Nano's gates against the reference, whose check files were not made here.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
