@@ -10,7 +10,7 @@
 //! (`«[THINK]Hm.[/THINK]Hello.»`), where nothing ends a call but the next one, or Muse Glimmer's (`« to=user<|message|>Hello.»`), whose
 //! template breaks the marks that a message spells, and the model mends them. Where its text begins a call it gives a second and a third token too, far below what a draw takes:
 //! what stands behind the call, or the end of its turn, and a full stop. If the server writes the second, the call is passed
-//! over. Where a test says so (`Script::tempted`) each other token has a second too, `~`, a little below it: what a penalty on the
+//! over, and so is an end of its turn in the middle of its text for which the server writes something else. Where a test says so (`Script::tempted`) each other token has a second too, `~`, a little below it: what a penalty on the
 //! token brings out, behind which the text goes on where it was.
 
 use super::Format;
@@ -92,6 +92,9 @@ impl Scripted {
         let weighed = self.weighs();
         if Some(weighed[0].0) == self.call && weighed[0].0 != token && weighed.get(1).is_some_and(|c| c.0 == token) {
             self.says.drain(..self.called());
+        }
+        if self.says.front() == Some(&self.end) && token != self.end {
+            self.says.pop_front();
         }
         if self.says.front() == Some(&token) {
             self.says.pop_front();

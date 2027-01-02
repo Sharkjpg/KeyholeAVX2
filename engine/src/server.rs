@@ -183,7 +183,9 @@
 //! (`Format::close_thinking`) from the server, as if the model had written it, and the model goes on to its answer and its
 //! calls. Thinking that only repeats itself is closed as soon as it is seen to (`repeats.rs`). The client is sent
 //! those tokens as any others, the context and the turn the server remembers hold them, and the log says so as it
-//! happens (`msg_N: the thinking reached its cap ...`). Left with no cap at all, a model was once seen to think for
+//! happens (`msg_N: the thinking reached its cap ...`). A model that ends its turn in the middle of its thinking has given no
+//! answer and no call, and some fine-tunes do: the server writes the same close in the place of that end, and the reply goes
+//! on (`msg_N: the model ended its turn in the middle of its thinking ...`). Left with no cap at all, a model was once seen to think for
 //! all the 8,192 tokens Claude Code asked for and do nothing (results/clients.md). For measuring: `KEYHOLE_THINK=N`
 //! puts the cap at N tokens (0: none), and `KEYHOLE_THINK_CLOSE=TEXT` writes TEXT in place of the close (`</think>`
 //! in it is the token).

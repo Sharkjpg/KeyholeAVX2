@@ -187,23 +187,24 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
         h.own = shape.on_units() && shape.packings().chain(h.packings()).all(slabs::units::takes) && gpu.as_ref().is_some_and(slabs::own::fits);
         sizes.own = h.own;
     }
-    if how.rounds && sizes.long == 0 && !sizes.own {
-        sizes.rows = READ_BYTES;
-    }
+    // The rows of a prompt's longest run, the better one first: in 8 bits as many as read fastest, where the card has the 300 MB more that they take.
+    let reads: &[usize] = if how.rounds && sizes.long == 0 && !sizes.own { &[READ_BYTES, READ] } else { &[READ] };
     let head_ = head.as_ref().map(|(h, _)| h);
-    let sized = |held: usize, aside: usize| Sizes { held: held.min(ctx), aside, ..sizes };
+    let sized = |rows: usize, held: usize, aside: usize| Sizes { rows, held: held.min(ctx), aside, ..sizes };
     let room = |sizes: &Sizes, ram: bool| shape.buffers(sizes, &tables, head_).iter().filter(|b| shape.in_ram(sizes, b.0) == ram).map(|b| b.1).sum::<usize>();
     sizes = match how.room.or_else(|| gpu.as_ref().and_then(Gpu::vram_unheld)) {
         Some(free) if how.held.is_none() || how.aside.is_none() => {
-            // As much of the context as fits; where that is less than `LEAST` positions, blocks go to RAM: a chat that is short pays for these alone.
+            // As much of the context as fits; where that is less than `LEAST` positions, a prompt goes in shorter runs, and only then blocks go to RAM: a chat
+            // that is short pays for these alone, and with every reply.
             let pieces = |most: usize| (1..most.div_ceil(PIECE_)).rev().map(|n| n * PIECE_).filter(|&n| n >= 2 * PIECE_);
             let helds: Vec<usize> = how.held.map_or_else(|| [ctx].into_iter().chain(pieces(ctx)).filter(|&held| held >= LEAST.min(ctx)).collect(), |held| vec![held.next_multiple_of(PIECE_).max(2 * PIECE_)]);
             let asides = how.aside.map_or(0..=shape.blocks.len(), |n| n..=n);
             let fitting = |free: u64| {
                 asides
                     .clone()
-                    .flat_map(|aside| helds.iter().map(move |&held| (held, aside)))
-                    .map(|(held, aside)| sized(held, aside))
+                    .flat_map(|aside| reads.iter().map(move |&rows| (rows, aside)))
+                    .flat_map(|(rows, aside)| helds.iter().map(move |&held| (rows, held, aside)))
+                    .map(|(rows, held, aside)| sized(rows, held, aside))
                     .find(|s| room(s, false) + how.left + spared(s.aside == 0 && s.held > LEAST) <= free as usize)
                     .ok_or_else(|| io::Error::other(format!("the graphics card has {:.1} GB free: too little for this model, even with its matrices in RAM", free as f64 / 1e9)))
             };
@@ -216,11 +217,15 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
                 _ => fits,
             }
         }
-        _ => sized(how.held.map_or(ctx, |held| held.next_multiple_of(PIECE_).max(2 * PIECE_)), how.aside.unwrap_or(0)),
+        _ => sized(reads[0], how.held.map_or(ctx, |held| held.next_multiple_of(PIECE_).max(2 * PIECE_)), how.aside.unwrap_or(0)),
     };
     // An integrated GPU's memory is the PC's RAM: both parts come out of what is free of it, and of what the BIOS set aside.
     if let Some(free) = gpu.as_ref().filter(|gpu| gpu.integrated).and_then(|_| available()) {
-        let (all, has) = ((room(&sizes, false) + room(&sizes, true) + how.left) as u64, set_aside() + free.saturating_sub(LEFT));
+        let (all, has) = (|sizes: &Sizes| (room(sizes, false) + room(sizes, true) + how.left) as u64, set_aside() + free.saturating_sub(LEFT));
+        if all(&sizes) > has {
+            sizes.rows = READ;
+        }
+        let all = all(&sizes);
         if all > has {
             let [all, has] = [all, has].map(|bytes| bytes as f64 / 1e9);
             return Err(io::Error::other(format!("this GPU's memory is the PC's RAM, of which it can have {has:.1} GB: the model and its context take {all:.1}. A shorter context or a smaller file takes less, and closing other programs gives more")));

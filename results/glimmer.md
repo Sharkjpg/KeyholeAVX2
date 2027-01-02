@@ -387,9 +387,23 @@ Each run of 32 tokens has its products' inputs rounded to one byte in place of t
 
 The RX 6800 XT was held at about 1,190 MHz, where it took 112 to 127 W; both cards ran on Linux with Mesa's driver. The hash of the logits behind each prompt is the same before and after. On the RX 9070 XT's matrix units nothing changed: 1,690 tokens a second for 1,685.
 
-- **The inputs asked for ahead.** A product's kernel asked for a word of each of the 64 lines of its inputs at once. Mesa's compiler had no scalar registers for so many, and moved about 100 of them out and back. With four of the lines IQ3_XXS takes 379 us for 423. AMD's own compiler moves none of them out (Radeon GPU Analyzer 2.13, gfx1030), so on Windows this part may bring nothing. That was not measured.
+- **The inputs asked for ahead.** A product's kernel asked for a word of each of the 64 lines of its inputs at once. Mesa's compiler had no scalar registers for so many, and moved about 100 of them out and back. With four of the lines IQ3_XXS takes 379 us for 423. AMD's own compiler moves none of them out (Radeon GPU Analyzer 2.13, gfx1030), so on Windows this part may bring nothing. (It costs there, and Windows keeps all 64: below.)
 - **Runs of 128.** The kernel still has 32 positions a group, and four of its groups now read the same weights: 12.9 T weights a second of IQ3_XXS for 11.2 with 32, and 13.2 with 256. The attention goes over 32 rows at a time as before. A run is submitted in four parts, so that none keeps the card longer than a run of 32 did.
 - **The price** is about 300 MiB more of the card's memory: 12,697 MiB at most for 12,392.
+
+**On Windows, by an RX 7900 GRE without its matrix units** (2027-01-02; driver 32.0.32031.5009; the same command with `KEYHOLE_READ16_UNITS=0 KEYHOLE_WRITE16=0` beside `KEYHOLE_READ16=1`, and tokens written behind the prompt). The hash and the draft model's guesses are the same in all three, `5f7d7e515c7fca26` behind the first with 200 tokens written, and with `--held 16384` `aae957eef9976ee5` behind the second with 8.
+
+| Prompt | Before | Runs of 128 | The same, and 4 lines of inputs ahead |
+|---|---:|---:|---:|
+| 1,354 tokens | 608.6 | 704.6 | 692.5 |
+| 16,384 tokens | 565.8 | 634.8 | 627.5 |
+
+The smaller request for inputs is slower with AMD's own compiler. A product of 19,968 x 6,656 for 32 positions takes 189.6 and 187.5 us with all 64 lines asked for and 213.3 and 217.4 with four, in IQ3_XXS; in IQ2_S 222.8 and 222.1 for 259.3 and 259.0 (`$KB tiles 3 rounded deep=1 packings=IQ3_XXS,IQ2_S counts=32`). Built for the RX 6800 XT's chip (Radeon GPU Analyzer 2.13.0, gfx1030) the
+kernel has 230 scalar loads with all lines asked for and 290 with four, and nothing is moved into memory either way. So the engine asks for all of them on Windows, as before, and for four elsewhere.
+
+**Where the card is nearly full** a load takes runs of 128 only if they cost no block its place: with 13.8 GB for it the model above reads by 128, with 13.45 by 32 with every block on the card, where the 300 MiB more would have put one into RAM and every reply would have waited for it (`--room GB`).
+
+**Not checked:** an RX 6000 card on Windows; cards without the instruction for four bytes; an integrated GPU.
 
 ### How far off it is
 

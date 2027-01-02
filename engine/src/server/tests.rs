@@ -339,6 +339,39 @@ fn a_stop_text_ends_the_answer() {
     assert!(s.script.held.lock().unwrap().contains("Thought: look.<|im_end|>\n<|im_start|>user\n«Hm."));
 }
 
+/// A model that ends its turn in the middle of its thinking has said nothing to anybody yet: the thinking ends there, and the
+/// reply goes on to what the model writes then, a call or an answer. A fine-tune of Qwen4-35B-A3B's did that every few
+/// requests, and each such reply came back empty. One that ends its turn again at once has nothing to say, and its reply ends.
+#[test]
+fn a_turn_that_ends_in_the_thinking_goes_on() {
+    for (format, close) in [(Format::Qwen, "\n</think>\n\n"), (Format::Templated(crate::qwen::Template::Qwen4), "</think>")] {
+        let s = served(format, 8192, |_| ());
+        let held = || s.script.held.lock().unwrap().clone();
+        let parts = |said: &Said| ["message.reasoning_content", "message.content", "finish_reason"].map(|key| said.get(&format!("choices.0.{key}")));
+        let said = s.chat("Hm. Let me look.<|im_end|>Hello.", "");
+        assert_eq!(parts(&said), [r#""Hm. Let me look.""#, r#""Hello.""#, r#""stop""#], "{said:?}");
+        assert!(held().ends_with(&format!("Hm. Let me look.{close}Hello.")), "{}", held());
+        // The tags of a call that was never opened, as that fine-tune wrote them, then the call itself.
+        let call = "<tool_call>\n<function=Read>\n<parameter=path>\nsrc\n</parameter>\n</function>\n</tool_call>";
+        let said = s.chat(&format!("Let me look.\n</parameter>\n</function>\n<|im_end|>{call}"), &chat_tools());
+        assert_eq!((said.get("choices.0.message.tool_calls.0.function.arguments").as_str(), said.get("choices.0.finish_reason").as_str()), (r#""{\"path\":\"src\"}""#, r#""tool_calls""#), "{said:?}");
+        assert!(held().contains(&format!("</function>\n{}{call}", close.trim_start())), "{}", held());
+        // At once, before a word of thinking; and with a stream, whose client sees the answer alone behind the thinking.
+        assert_eq!(parts(&s.chat("<|im_end|>Hello.", ""))[1..], [r#""Hello.""#, r#""stop""#]);
+        let said = s.chat("Hm.<|im_end|>Hello.", r#", "stream": true"#);
+        assert!(streamed(&said) == "Hello." && said.whole && !said.body.contains("think>"), "{said:?}");
+        // Nothing more to say: the reply ends with the next end of the turn.
+        let said = s.chat("Hm.", "");
+        assert_eq!(parts(&said), [r#""Hm.""#, r#""""#, r#""stop""#], "{said:?}");
+        assert!(held().ends_with(&format!("Hm.{close}")), "{}", held());
+        // The request asks for a call: it begins behind the close.
+        let said = s.chat(" <parameter=path>\nsrc\n</parameter>\n</function>\n</tool_call>".replacen(' ', "Hm.<|im_end|> ", 1).as_str(), &format!(r#"{}, "tool_choice": {{"type": "function", "function": {{"name": "Read"}}}}"#, chat_tools()));
+        assert_eq!(said.get("choices.0.message.tool_calls.0.function.name"), r#""Read""#, "{said:?}");
+        // An end behind the thinking is the reply's own, whatever stands behind it.
+        assert_eq!(parts(&s.chat(&format!("Hm.{close}Hello.<|im_end|>More."), ""))[1..], [r#""Hello.""#, r#""stop""#]);
+    }
+}
+
 /// A request that asks for a call gets one: the answer begins with its opening, which the server writes in the model's place
 /// once the thinking is over, whichever of the two ends that, or at once where the reply does not think. It was taken as
 /// "auto", and the model could answer in words a program that waits for a call.

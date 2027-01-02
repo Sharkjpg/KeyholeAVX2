@@ -121,6 +121,20 @@ ends or repeats itself: the stock 4-bit head drafted 3.33 tokens a pass on the f
 code reply and of the stock model's, where the 3,000 tokens of "Measure this PC" gave 5.28 and 4.22 on two texts that
 were mostly not a reply ([results/quality.md](../results/quality.md#swift-qwen4-35b-a3b-against-the-stock-model)).
 
+## A fine-tune that stops while it thinks
+
+Some fine-tunes end their turn in the middle of their thinking, with no answer and no call. Agent-Venus-35BA3B in IQ4_XS did, in a chat
+with the app's tools at effort xhigh: it wrote the closing tags of a call that it had never opened (`</parameter>`, `</function>`), and then its turn's end.
+Such a reply was empty, and the next one often was too, since the chat then held the broken one.
+
+The server closes the thinking in the place of that end, as the model's template closes it, and the model goes on to its answer or its
+call. The log says so: `msg_N: the model ended its turn in the middle of its thinking, after T tokens, and the server closes the thinking: the
+reply goes on`. If its next word is the end of its turn again, the reply ends there. A reply whose thinking the model closes itself
+is the same as before, so nothing changes for the models of the catalog.
+
+Measured on 2027-01-02: five requests from around the stops in that chat, 9 to 17 messages long, each sent four times and drawn at the model's own sampling.
+In 8 of the 20 replies the model ended its turn in its thinking, after 22 to 140 tokens, and all 8 went on with a call of a tool. In the other 12 it closed its thinking itself.
+
 ## Before a start: inspect
 
 ```

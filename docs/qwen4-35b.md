@@ -139,8 +139,8 @@ on the same conversations. One thing the engine does not do: the template sorts 
 by the order of the calls they answer when every result names a call of the turn before; the engine
 keeps the order they were sent in (clients send them in that order).
 
-When a reply thinks to its cap, the server closes the thinking with Flash-Next's close,
-`\n</think>\n\n` (`qwen::CLOSE`); section 12 says what was not checked about it.
+Where the server closes a reply's thinking in the model's place (at its cap, where it only repeats itself, or where the model
+ends its turn in the middle of it: [modes.md](modes.md)), it writes `</think>` alone, as this template does (`Format::close_thinking`).
 
 ## 6. The gate
 
@@ -396,8 +396,8 @@ tokens a pass against 3.14.
 - **The head's later drafts against the lab's**, with the release of 2026-12-07 (section 7). The
   earlier release's check followed Flash-Next's reading of steps two and three (the head's own
   residual fed back), as the lab does.
-- **The close of a reply's thinking at its cap.** The server writes Flash-Next's `\n</think>\n\n`; this
-  template writes `</think>` with nothing around it. What the model writes there itself was not seen.
+- **The close of a reply's thinking** that the server writes: `</think>` alone, by the template. What the
+  model writes there itself was not seen.
 - **The order of tool results** (section 5): the template's sorting is not done.
 - **The gates at a long context**: every gate is under 1,400 positions; the indexer chose only where
   its budget was set to 8. Long contexts were measured for speed and for the 16-bit keys' distance

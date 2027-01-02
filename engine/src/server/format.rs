@@ -170,6 +170,8 @@ impl Format {
         match self {
             Format::Mistral => "[/THINK]",
             Format::Muse => "<|eom|>",
+            // Its template writes no line of its own before the answer, nor behind the thinking.
+            Format::Templated(qwen::Template::Qwen4) => "</think>",
             _ => qwen::CLOSE,
         }
     }

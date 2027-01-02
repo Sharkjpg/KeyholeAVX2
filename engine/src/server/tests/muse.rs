@@ -108,8 +108,10 @@ fn a_reply_and_the_request_after_it() {
             for thinking in [true, false] {
                 let (h, back) = s.hears_back(by, stream, &user(&reply), "", thinking);
                 assert_eq!((h.reasoning.as_str(), h.text.as_str(), h.calls.len(), h.finish.as_str()), (reasoning, said, 0, "stop"), "{by:?}, streamed {stream}");
+                // Behind a thought alone the server ends that message, and the next one is for the user: this model has nothing to say in it.
+                let goes_on = if said.is_empty() && !reasoning.is_empty() { "<|eom|><|start|>assistant to=user<|message|>" } else { "" };
                 let held = s.context();
-                assert!(held.starts_with("<|begin_of_text|><|start|>system<|message|>You are an open") && held.ends_with(&format!("»<|eot|><|start|>assistant{reply}")), "{held}");
+                assert!(held.starts_with("<|begin_of_text|><|start|>system<|message|>You are an open") && held.ends_with(&format!("»<|eot|><|start|>assistant{reply}{goes_on}")), "{held}");
                 if thinking && reasoning.is_empty() != said.is_empty() && said.is_empty() && by == Messages {
                     continue; // (a thought alone: below)
                 }

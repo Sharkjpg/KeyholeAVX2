@@ -777,16 +777,16 @@ pub(super) fn think_cap(limit: usize, left: usize, set: Option<usize>) -> usize 
 }
 
 /// The tokens with which the server closes a reply's thinking (`close`: `Format::close_thinking`) if `reader` is in it after the
-/// reply's first `written` tokens, the last of them `last`, and they reach the cap `think`; else none. The close's
-/// first newline is left out after a token that ends in one.
+/// reply's first `written` tokens, the last of them `last`, and they reach the cap `think`; else none.
 pub(super) fn closing(tok: &Tokenizer, vocab: &[String], reader: &dyn Reader, written: usize, think: usize, last: u32, close: &str) -> Vec<u32> {
     // A reply begins in its reasoning: while it is in it, every token written so far is of it.
-    if written >= think && reader.thinking() {
-        let newline = gguf::bytes(vocab, &[last]).ends_with(b"\n");
-        tok.encode(close.strip_prefix('\n').filter(|_| newline).unwrap_or(close))
-    } else {
-        vec![]
-    }
+    if written >= think && reader.thinking() { closed(tok, vocab, last, close) } else { vec![] }
+}
+
+/// The tokens of `close` behind the token `last`: its first newline is left out after one that ends in a newline.
+pub(super) fn closed(tok: &Tokenizer, vocab: &[String], last: u32, close: &str) -> Vec<u32> {
+    let newline = gguf::bytes(vocab, &[last]).ends_with(b"\n");
+    tok.encode(close.strip_prefix('\n').filter(|_| newline).unwrap_or(close))
 }
 
 /// The tokens with which the server ends a call that the reply's limit is about to cut, if `reader` is where one can be

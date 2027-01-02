@@ -357,6 +357,9 @@ what the earlier caps by effort did). Claude Code's room is a quarter of the con
 up to an eighth of it: 4,096 tokens at 32,768, 32,768 at 262,144. The app gives a reply a quarter of the context, and at a model's highest
 effort at least 65,536 tokens, up to half of the context (`app/web/figures.js`): at 131,072 a reply thinks up to 16,384 tokens, and up to 32,768 at the highest.
 
+Some fine-tunes end their turn in the middle of their thinking, with no answer and no call. There the server writes the end of the thinking
+in the place of the turn's end, and the model goes on ([custom-models.md](custom-models.md#a-fine-tune-that-stops-while-it-thinks)).
+
 ### Thinking that goes round in circles
 
 Qwen4-35B-A3B is known to talk itself into a circle now and then, most of all in long sessions with tools: it says over and over that it will

@@ -162,9 +162,14 @@ pub(super) fn half_block(weights: Weights, form: &Form, cols: usize, positions: 
     let of = |name: &str, p: usize| format!("bitcast<f32>({name}{}.a{}.{})", p / SIDE, p % SIDE / 4, ["x", "y", "z", "w"][p % 4]);
     let mut b = "        let nothing = pp.count >> 20u;\n".to_string();
     b += &(0..sides).map(|i| format!("        let here{i} = ((h ^ nothing) + group.y * {}u + {}u) * {ELEMENTS}u;\n", positions / SIDE * (cols / HALF), i * (cols / HALF))).collect::<String>();
-    // A word of the inputs' first and third pieces, asked for at once while the weights come. One of each of their 64 lines, as `slabs::half_block` asks for,
-    // takes more scalar registers than an RX 6800 XT has beside the addresses: Mesa's compiler moved a hundred of them out and back, 12% of the time.
-    let lines: Vec<String> = (0..sides).flat_map(|i| [0, 16].map(|at| format!("x[here{i} | {at}u].a0.x"))).collect();
+    // A word of each of the 64 lines of the inputs, asked for at once while the weights come, as `slabs::half_block` asks for them. Mesa's compiler has too few
+    // scalar registers for so many beside the addresses: on an RX 6800 XT it moved a hundred of them out and back, 12% of the time. So elsewhere than on Windows
+    // a word of the first and third pieces alone. AMD's own compiler there has room for all, and with so few an RX 7900 GRE takes 215 us in place of 188.
+    let lines: Vec<String> = if cfg!(windows) {
+        (0..positions).step_by(2).flat_map(|p| (0..4).map(move |piece| format!("x[here{} | {}u].a0.x", p / SIDE, piece * 8 + p % SIDE / 2))).collect()
+    } else {
+        (0..sides).flat_map(|i| [0, 16].map(|at| format!("x[here{i} | {at}u].a0.x"))).collect()
+    };
     b += &format!("        let nought = i32(({}) & nothing);\n", lines.join(" | "));
     b += &slabs(&|s| of_slab(&halves_text(form), s));
     let (groups, sums) = (32 / form.group, takes_sums(weights));

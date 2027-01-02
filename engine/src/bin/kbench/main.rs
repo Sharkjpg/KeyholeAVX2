@@ -7,7 +7,7 @@
 //! does. So the GPU does a step's work on other numbers: the same bytes, the same grids.
 //!
 //! On Linux it runs five of these, those that find a card's fastest kernel shapes: `card`, `mma wide`,
-//! `kqwide`, `reads` and `writes`. `nemo token` and `tiles` run there too. The others are Windows' only yet (kernel32, a completion
+//! `kqwide`, `reads` and `writes`. `nemo token`, `tiles`, `halves` and `walk` run there too. The others are Windows' only yet (kernel32, a completion
 //! port).
 //!
 //!   kbench mem                          the memory's rate: copies, sums and Q8_0 products, 100 MB to 4 GB
@@ -204,7 +204,8 @@ use keyhole_engine::gpu::Gpu;
 mod attn;
 #[cfg(windows)]
 mod attnparts;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod walk;
 #[cfg(windows)]
 mod bar;
@@ -476,10 +477,12 @@ fn main() {
         Some("search") => search::search(&args[1..]),
         Some("mma") if args.get(1).is_some_and(|a| a == "wide") => mma::wide(),
         Some("mma") if args.get(1).is_some_and(|a| a == "wide-alone") => mma::wide_alone(), // `mma wide`'s probe, in a process of its own
-        Some("tiles") => tiles::tiles(&args[1..]),
+        Some("halves") => halves::halves(&args[1..]),
+        Some("walk") => walk::walk(num(1, 2048), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("nemo") if args.get(1).is_some_and(|a| a == "token") => nemo_token::token(&args[2..]),
+        Some("tiles") => tiles::tiles(&args[1..]),
         _ => {
-            eprintln!("usage on Linux: kbench nemo token [POS] [ROUNDS] [cpu=US] [rows=N] | tiles [ROUNDS] ... | card | mma wide | kqwide MODEL [ROUNDS] | reads MODEL [ROUNDS] | writes MODEL [HEAD] [ROUNDS] | search MODEL [HEAD] [ROUNDS] [neighbours]. The other benchmarks are Windows only yet: they use kernel32 and a completion port.");
+            eprintln!("usage on Linux: kbench nemo token [POS] [ROUNDS] [cpu=US] [rows=N] | tiles [ROUNDS] ... | halves ... | walk ... | card | mma wide | kqwide MODEL [ROUNDS] | reads MODEL [ROUNDS] | writes MODEL [HEAD] [ROUNDS] | search MODEL [HEAD] [ROUNDS] [neighbours]. The other benchmarks are Windows only yet: they use kernel32 and a completion port.");
             std::process::exit(2);
         }
     }

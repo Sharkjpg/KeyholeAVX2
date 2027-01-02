@@ -3,7 +3,7 @@
 use super::conversation::{Call, Event};
 use super::http::{gone, now, Outbox, PING};
 use super::repeats::{markup, Repeats, Turn, LOOP_REPLY, LOOP_THINKING};
-use super::request::{closing, ending, feed, judged, left_out, penalized, prompt, think_cap, Refused, Request};
+use super::request::{closed, closing, ending, feed, judged, left_out, penalized, prompt, think_cap, Refused, Request};
 use super::shed::{mark, noted, Made, HELD, HELD_LINE};
 use super::stops::Stops;
 use super::wire::{Client, Refusal};
@@ -12,6 +12,7 @@ use crate::gguf;
 use crate::json::{object, Json};
 use crate::model::Stay;
 use crate::sampling::{Row, Sampler, Sampling};
+use std::cell::Cell;
 use std::io;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -369,6 +370,23 @@ impl Server {
         let mut passes = [[0usize; 2]; 3];
         let mut spent = [0f64; 3];
         let greedy = sampler.greedy();
+        // A turn that the model ends in the middle of its thinking: in the place of that end the server closes the thinking, and the reply goes on (the
+        // module's documentation). `last`: the token before it; `forced`: what is left of the close, to be written next.
+        let goes_on = |next: &mut u32, forced: &mut Vec<u32>, last: u32, written: usize| {
+            let mut close = if stops.contains(next) { closed(tok, vocab, last, &close) } else { vec![] };
+            if close.is_empty() {
+                return false;
+            }
+            *next = close.remove(0);
+            *forced = close;
+            eprintln!("{id}: the model ended its turn in the middle of its thinking, after {written} tokens, and the server closes the thinking: the reply goes on");
+            true
+        };
+        // Whether the reply is in its thinking, behind the last token said.
+        let thinks = Cell::new(reader.thinking());
+        if thinks.get() {
+            goes_on(&mut next, &mut forced, *self.held.last().expect("a prompt"), 0);
+        }
         // Whether the reply ends inside what the model wrote: the client has less of the turn than the context.
         let mut cut = false;
         let (mut ends, mut stopped, format) = (Stops::new(texts), None, self.format);
@@ -454,7 +472,8 @@ impl Server {
                 if let Some(r) = repeats.as_mut() {
                     r.push(next); // it is written
                 }
-                sampler.wrote(next, reader.thinking());
+                thinks.set(reader.thinking());
+                sampler.wrote(next, thinks.get());
                 if forced.is_empty() {
                     *forced = closing(tok, vocab, &*reader, written + 1, think, next, &close);
                     if !forced.is_empty() {
@@ -518,7 +537,7 @@ impl Server {
                         told = Instant::now();
                     }
                     let best;
-                    let drawn = forced.is_empty();
+                    let mut drawn = forced.is_empty();
                     (next, best) = if drawn { sampler.pick_row(row) } else { (forced.remove(0), row.most_likely()) };
                     // A token the pass decides (KEYHOLE_REJECT: `Qwen4::write`), the draw's number taken all the same;
                     // not past a forced token of the pass, which takes no number: the rule's own numbers, counted by
@@ -527,6 +546,9 @@ impl Server {
                     // those behind the thinking's end, where penalties act no more that the pass was told of.
                     followed |= !drawn || sampler.penalizes() != penalizes;
                     next = uncalled(decided.filter(|_| !followed).unwrap_or(next), row, &answer);
+                    if drawn && thinks.get() && goes_on(&mut next, &mut forced, *self.held.last().expect("the token run"), written) {
+                        (drawn, followed) = (false, true);
+                    }
                     if let Some(r) = &mut recipients {
                         next = r.next(next, drawn, row);
                     }
@@ -579,6 +601,7 @@ impl Server {
             first = most_likely(&logits) == next;
             step_logits = logits;
             reader = format.reader(tok, &tools, &self.held);
+            thinks.set(reader.thinking());
             repeats = looping();
             forced.clear();
             room = written + (limit - written).min(ctx - self.held.len());

@@ -45,7 +45,7 @@ use keyhole_engine::kquant_kernels as kk;
 use keyhole_engine::kquant_wide as kw;
 use keyhole_engine::kquants::Kq;
 use keyhole_engine::qwen4_kernels as k;
-use keyhole_engine::search::bench::{self, median, Constants, Grid, Rng, Stamps, Step};
+use keyhole_engine::search::bench::{self, median, Constants, Grid, Rng, Step};
 use std::collections::HashMap;
 use wgpu::{BindGroup, Buffer, BufferUsages, ComputePipeline};
 
